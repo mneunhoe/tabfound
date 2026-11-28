@@ -195,3 +195,20 @@ test_that("a regression target's offset survives the round trip", {
                  as.matrix(kumo_recipe_inverse(a, q, m)), tolerance = 1e-8)
   }
 })
+
+test_that("float64 tensors from R values own their memory", {
+  # R torch does not copy a 1-row or 1-column double matrix into a float64
+  # tensor; a collection that frees the R temporary then rewrites the
+  # tensor. The helpers build from a vector, which is copied.
+  v <- as.numeric(1:20) / 7
+  a <- .kumo_f64(v)
+  b <- .kumo_f64_tensor(v, c(20L, 1L))
+  gc(full = TRUE); junk <- lapply(1:200, function(i) runif(2e4) * 1e3); gc(full = TRUE)
+  expect_equal(as.numeric(a), v)
+  expect_equal(as.numeric(b), v)
+  expect_equal(dim(a), c(1L, 20L))
+  expect_equal(dim(b), c(20L, 1L))
+  # Row-major input keeps the matrix as it is.
+  m <- matrix(as.numeric(1:12), 3L, 4L)
+  expect_equal(as.matrix(.kumo_f64_tensor(t(m), dim(m))), m)
+})

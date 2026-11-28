@@ -89,9 +89,29 @@
 # Numerical processors, on float64 tensors [R, C]
 # ---------------------------------------------------------------------------
 
+# A float64 tensor from R values, always a copy.
+#
+# R torch (0.17.0) does not copy a double *matrix* with one row or one
+# column into a float64 tensor: the tensor keeps pointing at the R
+# object's memory. When that object is a temporary -- `matrix(...)` built
+# for the call -- R's next collection frees it and the tensor reads
+# whatever is written there next. In `(x - .kumo_f64(mean))$div(
+# .kumo_f64(scale))` building the second tensor can trigger that
+# collection before the subtraction reads the first. It made Kumo-Kiri's
+# standardized inputs wrong on some `predict()` calls at 512k rows (input
+# |x| sum 88.4M against 8.9M; RMSE 3.64 against 1.06), deterministically
+# for a given sequence of R allocations, and invisibly. A plain vector is
+# copied, so the values go in as one and are reshaped after.
+#
+# @param x Values, in row-major order for `dim`.
+# @param dim Shape of the result.
+# @keywords internal
+.kumo_f64_tensor <- function(x, dim = length(x)) {
+  torch::torch_tensor(as.numeric(x), dtype = torch::torch_float64())$view(dim)
+}
+
 .kumo_f64 <- function(x, ncol = length(x)) {
-  torch::torch_tensor(matrix(as.numeric(x), nrow = 1L, ncol = ncol),
-                      dtype = torch::torch_float64())
+  .kumo_f64_tensor(rep_len(as.numeric(x), ncol), c(1L, ncol))
 }
 
 # Columns of a 2-d tensor by 1-based index; R torch's `x[, integer(0)]`
@@ -332,8 +352,9 @@
 
 .kumo_rank_gaussian <- function(x, st) {
   cols <- x$t()$contiguous()
-  b <- torch::torch_tensor(st$values, dtype = torch::torch_float64())
-  r <- torch::torch_tensor(st$probs, dtype = torch::torch_float64())
+  # One numeric column makes these 1-row matrices; see `.kumo_f64_tensor()`.
+  b <- .kumo_f64_tensor(t(st$values), dim(st$values))
+  r <- .kumo_f64_tensor(t(st$probs), dim(st$probs))
   q <- .kumo_interp(cols, b, r)
   .kumo_ndtri(q)$masked_fill(cols$isnan(), NaN)$t()
 }
@@ -478,8 +499,7 @@ kumo_recipe_fit <- function(X, y, classification, categorical = NULL,
     list(classes = classes, shifts = shifts)
   } else {
     # In float64, not the reference's float32: see `kumo_recipe_target()`.
-    y64 <- torch::torch_tensor(matrix(as.numeric(y), ncol = 1L),
-                               dtype = torch::torch_float64())
+    y64 <- .kumo_f64_tensor(y, c(length(y), 1L))  # see `.kumo_f64_tensor()`
     st <- .kumo_standardize_fit(y64, eps = 0)
     signs <- vapply(seq_len(E), function(m) {
       1 - 2 * as.numeric(.kumo_bernoulli(c(1L, 1L), torch::torch_float32(), g))
