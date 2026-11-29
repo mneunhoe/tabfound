@@ -688,7 +688,7 @@ tabpfn_regressor <- function(ctx,
   net     <- ctx$net
   dev     <- ctx$device
   col_emb <- .column_embeddings_for(net, dev)
-  borders <- .regression_borders_of(net)
+  borders <- .regression_borders_of(net)$to(device = dev)
 
   ens <- .resolve_ensemble(ensemble_configs_dir, ensemble_configs,
                            member_weights)

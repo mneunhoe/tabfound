@@ -51,6 +51,18 @@
 #' small's head size is 32), which moved their predictions far from the
 #' CPU ones. So on `mps` the inputs are made contiguous first; other
 #' devices are passed through untouched.
+#' @section Long contexts on MPS:
+#' MPS has no memory-efficient attention kernel: SDPA materialises the
+#' whole `[..., Lq, Lk]` score tensor. When context rows attend to each
+#' other that is quadratic in the row count -- TabPFN v3.5 asked for a
+#' single 79.8 GiB buffer at 36,584 rows, TabICL v2 for 41 GiB, and Metal
+#' refuses any buffer that size. So on `mps`, once the score tensor would
+#' pass `getOption("tabfound.sdpa_max_elems")` elements (default 2^28,
+#' 1 GiB of float32), the queries go through in pieces small enough to
+#' stay under it, and the outputs are joined. Each query's softmax is over
+#' its own row of scores, so this is the same attention; a mask with a
+#' query axis is cut with the queries. Not for `is_causal` (a piece would
+#' need its offset into the mask). Every other call is untouched.
 #' @section Options:
 #' `tabfound.sdpa` is `"auto"` (default: the fused kernel when torch has
 #' it), `"torch"` (require it, error if absent) or `"r"` (always the
@@ -58,6 +70,43 @@
 #' @keywords internal
 sdpa <- function(query, key, value, attn_mask = NULL, dropout_p = 0,
                  is_causal = FALSE, scale = NULL, enable_gqa = FALSE) {
+  qc <- .sdpa_query_chunk(query, key, is_causal)
+  if (is.na(qc)) {
+    return(.sdpa_one(query, key, value, attn_mask, dropout_p, is_causal,
+                     scale, enable_gqa))
+  }
+  nd <- query$dim(); lq <- query$size(nd - 1L)
+  md <- if (is.null(attn_mask)) 0L else attn_mask$dim()
+  cut_mask <- md >= 2L && attn_mask$size(md - 1L) == lq
+  outs <- lapply(seq(1L, lq, by = qc), function(a) {
+    len <- min(qc, lq - a + 1L)
+    m <- if (cut_mask) attn_mask$narrow(md - 1L, a, len) else attn_mask
+    .sdpa_one(query$narrow(nd - 1L, a, len), key, value, m, dropout_p,
+              FALSE, scale, enable_gqa)
+  })
+  torch::torch_cat(outs, dim = nd - 1L)
+}
+
+# Query rows per piece when one SDPA call's score tensor would pass the
+# budget on MPS, or NA to make one call. See "Long contexts on MPS" in
+# [sdpa()].
+# @keywords internal
+.sdpa_query_chunk <- function(query, key, is_causal) {
+  if (isTRUE(is_causal) || !identical(query$device$type, "mps")) return(NA_integer_)
+  nd <- query$dim()
+  if (nd < 2L) return(NA_integer_)
+  lq <- query$size(nd - 1L); lk <- key$size(key$dim() - 1L)
+  batch <- max(prod(as.numeric(query$shape[seq_len(nd - 2L)])),
+               prod(as.numeric(key$shape[seq_len(key$dim() - 2L)])), 1)
+  budget <- as.numeric(getOption("tabfound.sdpa_max_elems", 2^28))
+  if (batch * lq * lk <= budget || lq <= 1L) return(NA_integer_)
+  as.integer(max(1, floor(budget / (batch * lk))))
+}
+
+# One SDPA call: the fused kernel, or the public-API fallback.
+# @keywords internal
+.sdpa_one <- function(query, key, value, attn_mask = NULL, dropout_p = 0,
+                      is_causal = FALSE, scale = NULL, enable_gqa = FALSE) {
   mode <- getOption("tabfound.sdpa", "auto")
   fn <- if (identical(mode, "r")) NULL else .torch_sdpa()
   if (is.null(fn)) {
