@@ -823,7 +823,11 @@ test_that("Kumo's gate asks the memory estimate with the cache on", {
 test_that("the gate builds a cache that lowers the peak, on any verdict", {
   ctx <- list(config = mem_config_kumo("small"), backend = get_backend("kumo"),
               device = "cpu")
-  opts <- list(n_estimators = 8L, predict_chunk_size = 1024L)
+  # Rows in one pass (`row_chunk_size = NULL`): with Kumo's default
+  # chunking of 2,048 rows the cache changes nothing in the estimate here
+  # (6.96 GB either way, "ok"), so there would be no verdict to override.
+  opts <- list(n_estimators = 8L, predict_chunk_size = 1024L,
+               row_chunk_size = NULL)
   # Tight with or without the cache: the plain rule refuses, the Kumo
   # rule builds, since the cached estimate is the lower one.
   local_mocked_bindings(.system_memory = function() {
@@ -831,10 +835,12 @@ test_that("the gate builds a cache that lowers the peak, on any verdict", {
   })
   on <- estimate_peak_memory(ctx$config, 8000, 4096, 10, backend = "kumo",
                              task = "regression", kv_cache = TRUE,
-                             n_estimators = 8L, predict_chunk_size = 1024L)
+                             n_estimators = 8L, predict_chunk_size = 1024L,
+                             row_chunk_size = NULL)
   off <- estimate_peak_memory(ctx$config, 8000, 4096, 10, backend = "kumo",
                               task = "regression", kv_cache = FALSE,
-                              n_estimators = 8L, predict_chunk_size = 1024L)
+                              n_estimators = 8L, predict_chunk_size = 1024L,
+                              row_chunk_size = NULL)
   expect_identical(on$verdict, "tight")
   expect_lt(on$total_peak_bytes, off$total_peak_bytes)
   expect_false(.chunk_cache_fits(ctx, "regression", 8000, 4096, 10, opts))
