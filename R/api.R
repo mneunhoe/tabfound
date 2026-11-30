@@ -670,6 +670,7 @@ predict.tabfound_classifier <- function(object, newdata,
   .require_fitted(object)
   .check_predict_dots(object, ...)
   newdata <- .prepare_newdata(object, newdata)
+  on.exit(release_mps_cache(object$device), add = TRUE)
   object$spec$predict(object$state, newdata, type, ...)
 }
 
@@ -690,6 +691,7 @@ predict.tabfound_regressor <- function(object, newdata,
   .check_predict_dots(object, ...)
   .check_quantiles(object$spec$predict, ...)
   newdata <- .prepare_newdata(object, newdata)
+  on.exit(release_mps_cache(object$device), add = TRUE)
   object$spec$predict(object$state, newdata, type, ...)
 }
 
@@ -984,6 +986,7 @@ predict_members.tabfound_model <- function(object, newdata, ...) {
                     per-member predictions.")
   }
   newdata <- .prepare_newdata(object, newdata)
+  on.exit(release_mps_cache(object$device), add = TRUE)
   out <- object$spec$predict_members(object$state, newdata)
   if (!is.null(out$member_weights)) {
     out$member_weights <- out$member_weights / sum(out$member_weights)
