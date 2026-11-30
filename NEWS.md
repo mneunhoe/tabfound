@@ -9,9 +9,13 @@
   57 columns, and a Kumo large run filled swap. That memory never showed in
   RSS. It now settles at 2-4 GB between calls, fits take as long as before,
   and predictions are unchanged bit for bit.
-  `options(tabfound.mps_release_cache = FALSE)` turns it off. The peak within
-  a single call is unchanged (about 37 GB footprint for Kumo large at 4,145
-  x 57 with 2,070 query rows).
+  The cache is also emptied within the call, after the collection that already
+  runs between ensemble members and chunks of query rows. That lowers the
+  call's own peak: Kumo large at 4,145 x 57 with 2,070 query rows went from
+  36.4 to 29.8 GB footprint, which is about its estimated working set.
+  `options(tabfound.mps_release_cache = FALSE)` turns all of it off, and
+  `options(tabfound.mps_release_within = "none")` keeps only the release at
+  the end of the call.
 
 * Kumo Tabular now chunks rows by default (`row_chunk_size = 2048`, the
   size TabPFN v3 uses): above 2,048 rows a pass holds one chunk of rows' column-

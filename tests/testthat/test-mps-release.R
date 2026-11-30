@@ -35,3 +35,25 @@ test_that("libtorch's MPS emptyCache resolves and runs on the Apple GPU", {
   y <- torch::torch_ones(3, device = "mps")
   expect_equal(as.numeric(y$sum()$cpu()), 3)
 })
+
+test_that("the in-call release fires only inside an mps predict(), at the chosen level", {
+  expect_false(.mps_release_within("chunks"))
+  f <- function(device, where) {
+    .mps_predict_scope(device)
+    local_mocked_bindings(release_mps_cache = function(device = "mps") invisible(FALSE))
+    .mps_release_within(where)
+  }
+  expect_false(f("cpu", "chunks"))
+  # The scope restores the flag on exit.
+  expect_false(isTRUE(.mps_state$active))
+  skip_if_not(identical(Sys.info()[["sysname"]], "Darwin"))
+  skip_if_not(torch::backends_mps_is_available(), "no MPS device")
+  expect_true(f("mps", "chunks"))
+  expect_false(f("mps", "layers"))
+  withr::local_options(tabfound.mps_release_within = "layers")
+  expect_true(f("mps", "layers"))
+  withr::local_options(tabfound.mps_release_within = "none")
+  expect_false(f("mps", "chunks"))
+  withr::local_options(tabfound.mps_release_cache = FALSE)
+  expect_false(f("mps", "chunks"))
+})

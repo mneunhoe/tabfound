@@ -17,6 +17,11 @@ Runs a full R garbage collection, so tensors no longer referenced from
 R are freed, then empties torch's MPS allocator cache, returning the
 freed buffers to the system. A no-op on other devices, off macOS, or
 when \code{options(tabfound.mps_release_cache = FALSE)}. \code{predict()} and
-\code{predict_members()} call it on exit for models on \code{"mps"}.
+\code{predict_members()} call it on exit for models on \code{"mps"}, and while
+they run, the cache is also emptied after each collection between
+ensemble members and chunks of query rows
+(\code{options(tabfound.mps_release_within = )}: \code{"chunks"}, the default;
+\code{"layers"} to add the collections between network layers, slower; or
+\code{"none"}).
 }
 \keyword{internal}

@@ -51,14 +51,28 @@ Settled footprint was 2.3, 3.1, 3.5, 3.8, 4.0 GB. On `origin/main` the
 same sequence held 45 GB and filled swap at the 57-column fit. The
 57-column predictions are bit-identical to a fresh process's.
 
-## Still open: the peak within one call
+## The peak within one call
 
-One 57-column Kumo large fit in a fresh process peaks at a **36.7 GB
-footprint** (RSS 2.1 GB). With `PYTORCH_MPS_LOW_WATERMARK_RATIO=0.25` it
-peaks at 26.9 GB and takes 10% longer. So about 10 GB of the peak is cache
-built up within the call, and the rest is working set. Releasing between
-members or chunks inside `predict()` would cut the first part. The fix
-here releases only at the call boundary.
+One 57-column Kumo large fit in a fresh process (`WITHIN=<level>
+./run.sh ... large none 57`):
+
+| in-call release (`tabfound.mps_release_within`) | peak footprint | time |
+|---|---|---|
+| none (end of call only)                        | 36.4 GB | 57 s |
+| chunks: between members and query chunks (default) | 29.8 GB | 61 s |
+| layers: also between network layers            | 29.0 GB | 88 s |
+| for comparison: `PYTORCH_MPS_LOW_WATERMARK_RATIO=0.25` | 26.9 GB | 71 s |
+
+`estimate_peak_memory()` gives 18.3 GB of transient memory for this call,
+largest in the row interaction stage. Add weights and process baseline,
+and that matches what is left at "chunks", so the rest is working set.
+To lower it, use the existing knobs (`save_peak_memory_factor`, a smaller
+`row_chunk_size`). Predictions are bit-identical at every level.
+
+The whole large 19/47/29/57/57 run, with release at chunks and at the end
+of each call: peak 32.1 GB against 37.6 GB with release at the end only.
+Fit times were 39, 54, 44, 62 and 62 s, and memory settled at 2.3–4.1 GB.
+Predictions are bit-identical to the end-of-call-only run.
 
 ## Note for R torch upstream
 

@@ -26,6 +26,7 @@ suppressPackageStartupMessages({ library(torch); library(tabfound) })
 shim <- file.path(S, "mpsshim.so")
 if (file.exists(shim)) dyn.load(shim)
 mps_mem <- function() if (file.exists(shim)) .Call("mps_mem") else c(NA, NA)
+if (nzchar(Sys.getenv("WITHIN"))) options(tabfound.mps_release_within = Sys.getenv("WITHIN"))
 mb <- function(x) round(x / 2^20)
 footprint <- function() {
   o <- system2("footprint", c("-p", Sys.getpid()), stdout = TRUE, stderr = TRUE)

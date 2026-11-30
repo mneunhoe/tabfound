@@ -22,7 +22,21 @@
 # about 2 GB once Metal finishes releasing, call after call, and the
 # calls take no longer.
 #
-# `options(tabfound.mps_release_cache = FALSE)` turns it off.
+# Within a call, the same cache fills with the buffers each member and
+# each chunk of query rows frees. So while a `predict()` on "mps" runs,
+# the collection `collect_between_chunks()` already makes between members
+# and chunks is followed by an `emptyCache()` too. On Kumo large (8
+# members, 4,145 x 57 context, 2,070 query rows) the call's peak footprint
+# fell from 36.4 to 29.8 GB, for about 7% more time on a single call and
+# none measurable over a run. What remains matches the estimator's
+# transient (18.3 GB, the row interaction) plus weights and baseline, so
+# it is working set, not cache. Emptying after every between-layer
+# collection as well (`tabfound.mps_release_within = "layers"`) went only
+# to 29.0 GB and took 55% longer, so it is not the default. Predictions
+# are bit-identical at every level.
+#
+# `options(tabfound.mps_release_cache = FALSE)` turns all of it off;
+# `tabfound.mps_release_within` is "chunks" (default), "layers" or "none".
 
 .mps_state <- new.env(parent = emptyenv())
 
@@ -50,7 +64,12 @@
 #' R are freed, then empties torch's MPS allocator cache, returning the
 #' freed buffers to the system. A no-op on other devices, off macOS, or
 #' when `options(tabfound.mps_release_cache = FALSE)`. `predict()` and
-#' `predict_members()` call it on exit for models on `"mps"`.
+#' `predict_members()` call it on exit for models on `"mps"`, and while
+#' they run, the cache is also emptied after each collection between
+#' ensemble members and chunks of query rows
+#' (`options(tabfound.mps_release_within = )`: `"chunks"`, the default;
+#' `"layers"` to add the collections between network layers, slower; or
+#' `"none"`).
 #'
 #' @param device The model's device.
 #' @return Invisibly, whether the cache was emptied.
@@ -65,4 +84,36 @@ release_mps_cache <- function(device = "mps") {
   gc(full = TRUE)
   .C(sym)
   invisible(TRUE)
+}
+
+# Inside a `predict()` on "mps": empty the cache after the collections the
+# loops already make. `where` is "chunks" (between members and chunks) or
+# "layers" (between network layers); `tabfound.mps_release_within` picks
+# which of them do ("none", "chunks" or "layers", the last meaning both).
+# @keywords internal
+.mps_release_within <- function(where) {
+  if (!isTRUE(.mps_state$active)) return(invisible(FALSE))
+  lvl <- getOption("tabfound.mps_release_within", "chunks")
+  if (identical(lvl, "none") || (where == "layers" && !identical(lvl, "layers"))) {
+    return(invisible(FALSE))
+  }
+  sym <- .mps_empty_cache_symbol()
+  if (is.null(sym)) return(invisible(FALSE))
+  .C(sym)
+  invisible(TRUE)
+}
+
+# Mark a `predict()` on `device` as running, for `.mps_release_within()`,
+# and release the cache when the caller's frame exits.
+# @keywords internal
+.mps_predict_scope <- function(device, envir = parent.frame()) {
+  on_mps <- identical(device, "mps") &&
+    isTRUE(getOption("tabfound.mps_release_cache", TRUE))
+  was <- .mps_state$active
+  .mps_state$active <- on_mps
+  do.call(on.exit, list(bquote({
+    .mps_state$active <- .(was)
+    release_mps_cache(.(device))
+  }), add = TRUE), envir = envir)
+  invisible(on_mps)
 }
