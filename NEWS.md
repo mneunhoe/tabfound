@@ -1,5 +1,22 @@
 # tabfound (development version)
 
+* On Apple's GPU (`device = "mps"`), `predict()` and `predict_members()` now
+  return torch's cached GPU buffers to the system when they finish: a full
+  `gc()`, then the MPS allocator's `emptyCache()`. torch keeps every freed
+  buffer for reuse and lets go only near a high-water mark above the memory a
+  Mac has, so a process that fit tables of several shapes grew by
+  gigabytes per new shape. Kumo small went 11 -> 20 -> 29 GB over 19, 47 and
+  57 columns, and a Kumo large run filled swap. That memory never showed in
+  RSS. It now settles at 2-4 GB between calls, fits take as long as before,
+  and predictions are unchanged bit for bit.
+  The cache is also emptied within the call, after the collection that already
+  runs between ensemble members and chunks of query rows. That lowers the
+  call's own peak: Kumo large at 4,145 x 57 with 2,070 query rows went from
+  36.4 to 29.8 GB footprint, which is about its estimated working set.
+  `options(tabfound.mps_release_cache = FALSE)` turns all of it off, and
+  `options(tabfound.mps_release_within = "none")` keeps only the release at
+  the end of the call.
+
 * Kumo Tabular now chunks rows by default (`row_chunk_size = 2048`, the
   size TabPFN v3 uses): above 2,048 rows a pass holds one chunk of rows' column-
   and row-block work rather than all of it. That work, not the in-context

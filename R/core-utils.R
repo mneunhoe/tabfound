@@ -234,6 +234,7 @@ collect_between_layers <- function(x = NULL, only_full = FALSE) {
   full <- .collect_full(bytes)
   if (isTRUE(only_full) && !full) return(invisible(FALSE))
   gc(full = full)
+  .mps_release_within("layers")
   invisible(TRUE)
 }
 
@@ -279,6 +280,7 @@ collect_between_chunks <- function() {
   full <- .collect_full(.collect_state$high_water)
   .collect_state$high_water <- 0
   gc(full = full)
+  .mps_release_within("chunks")
   invisible(TRUE)
 }
 
