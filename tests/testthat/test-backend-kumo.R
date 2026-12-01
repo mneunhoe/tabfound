@@ -435,6 +435,86 @@ test_that("chunking that splits moves the answer only by float32 rounding", {
   }
 })
 
+test_that("a sharded row buffer is the single buffer, bit for bit", {
+  # 30 rows of 5 + 4 tokens x 16 channels in chunks of 4: a cap of 8 rows
+  # makes 4 shards, two of them holding context rows.
+  for (kv in list(2L, NULL)) {
+    net <- randomized(kumo_model(tiny_cfg(kv = kv)))
+    i <- tiny_input(R = 30L, Rt = 20L, C = 5L)
+    D <- net$row_embedding$readout_token$size(2)
+    per_row <- 2 * 9 * D
+    run <- function(cap, ...) withr::with_options(
+      list(tabfound.kumo_shard_max_elems = cap),
+      as.array(torch::with_no_grad(net(i$x, i$y, i$mask, ...))))
+    for (args in list(list(row_chunk_size = 4L),
+                      list(row_chunk_size = 4L, col_chunk_size = 2L),
+                      list(save_peak_memory_factor = 4L))) {
+      one <- do.call(run, c(list(NULL), args))
+      expect_identical(do.call(run, c(list(8 * per_row), args)), one)
+      expect_identical(do.call(run, c(list(1), args)), one)   # a chunk per shard
+    }
+    # Unchunked rows are never sharded.
+    expect_identical(run(1), run(NULL))
+    # The cache build shards too; the cached query pass reads it back.
+    cache <- function(cap) withr::with_options(
+      list(tabfound.kumo_shard_max_elems = cap),
+      torch::with_no_grad(net$build_kv_cache(i$x$narrow(2L, 1L, 20L), i$y, i$mask,
+                                             row_chunk_size = 4L)))
+    a <- cache(NULL); b <- cache(8 * per_row)
+    for (l in seq_along(a$col_kv)) {
+      expect_identical(as.array(b$col_kv[[l]]$key), as.array(a$col_kv[[l]]$key))
+    }
+  }
+})
+
+test_that("shard sizes are whole row chunks under the cap", {
+  withr::local_options(tabfound.kumo_shard_max_elems = 1000)
+  expect_identical(.kumo_shard_sizes(30L, 4L, 10), 30L)            # fits
+  expect_identical(.kumo_shard_sizes(30L, 4L, 100), c(8L, 8L, 8L, 6L))
+  expect_identical(.kumo_shard_sizes(30L, 4L, 1e6), c(rep(4L, 7), 2L))  # never below a chunk
+  expect_identical(.kumo_shard_sizes(30L, 30L, 1e6), 30L)          # unchunked
+  withr::local_options(tabfound.kumo_shard_max_elems = NULL)
+  # Kumo small, 250 columns: 72,000 rows pass INT_MAX in one tensor.
+  s <- .kumo_shard_sizes(72000L, 2048L, 254 * 128)
+  expect_true(all(s %% 2048L == 0L | seq_along(s) == length(s)))
+  expect_true(all(as.numeric(s) * 254 * 128 <= 2^30 - 1))
+  expect_identical(sum(s), 72000L)
+})
+
+test_that("the streamed inducing step is the one-call step up to rounding", {
+  torch::torch_manual_seed(3)
+  blk <- kumo_induced_block(16L, 4L, 6L)
+  for (p in blk$parameters) torch::nn_init_normal_(p, std = 0.5)
+  blk$eval()
+  # Columns before rows, as the row embedding's buffer is read: a
+  # transposed view of `[B, R, C, D]`.
+  ctx <- torch::torch_randn(2L, 23L, 5L, 16L)$transpose(2L, 3L)
+  ind <- function(x, chunk, budget = 2^28) withr::with_options(
+    list(tabfound.kumo_induce_row_chunk = chunk, tabfound.sdpa_max_elems = budget),
+    as.array(torch::with_no_grad(blk$induce(x))))
+  one <- ind(ctx, Inf)
+  expect_identical(ind(ctx, 23), one)            # not past the chunk: one call
+  for (chunk in c(1, 7, 22)) expect_equal(ind(ctx, chunk), one, tolerance = 1e-5)
+  # A score budget shortens the chunk: 10 columns x 4 heads x 6 points.
+  expect_equal(ind(ctx, 22, budget = 3 * 240), one, tolerance = 1e-5)
+  # Row pieces (the shards of a buffer): joined below the chunk, bit for
+  # bit, and streamed past it.
+  pieces <- list(ctx$narrow(3L, 1L, 9L), ctx$narrow(3L, 10L, 14L))
+  expect_identical(ind(pieces, Inf), one)
+  # Pieces that end on a chunk boundary stream in the same chunks.
+  aligned <- list(ctx$narrow(3L, 1L, 14L), ctx$narrow(3L, 15L, 9L))
+  expect_identical(ind(aligned, 7), ind(ctx, 7))
+  expect_equal(ind(pieces, 7), one, tolerance = 1e-5)
+  # The whole network with a streamed context.
+  net <- randomized(kumo_model(tiny_cfg()))
+  i <- tiny_input(R = 30L, Rt = 20L, C = 5L)
+  run <- function(chunk, ...) withr::with_options(
+    list(tabfound.kumo_induce_row_chunk = chunk),
+    as.array(torch::with_no_grad(net(i$x, i$y, i$mask, ...))))
+  expect_equal(run(6, row_chunk_size = 4L), run(Inf, row_chunk_size = 4L), tolerance = 1e-4)
+  expect_equal(run(6), run(Inf), tolerance = 1e-4)
+})
+
 test_that("the chunk-length rule takes the smaller of size and factor", {
   expect_identical(.kumo_chunk_len(10L, 4L, NULL), 4L)
   expect_identical(.kumo_chunk_len(10L, NULL, 3L), 4L)
