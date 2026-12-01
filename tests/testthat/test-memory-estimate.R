@@ -603,13 +603,18 @@ test_that("Kumo row chunking bounds the blocks and keeps the row tensor", {
   expect_equal(off$persistent, 0)
   # Chunked: the blocks see a chunk of rows; the row tensor itself and the
   # in-context stack's input are not chunked, the inducing step reads
-  # every context row, and one member's cache outlives the context pass.
+  # every context row -- for as many columns per pass as the forward picks
+  # itself ([.kumo_auto_cols()]: 26 of 100 here) -- and the ICL stack
+  # streams, holding one layer's context keys and values, not all twelve.
   expect_equal(on$by[["row interaction"]]$act, 1024 * 104 * 128)
   expect_equal(on$by[["row interaction"]]$res, 20000 * 104 * 128)
   expect_equal(on$by[["in-context learning"]]$act, 1024 * 512)
   expect_equal(on$by[["in-context learning"]]$res, 20000 * 512)
-  expect_equal(on$by[["column summaries"]]$prepass, 20000 * 100 * 128)
-  expect_gt(on$persistent, 12 * 2 * 20000 * 512)
+  auto <- .kumo_auto_cols(100L, 20000, 128)
+  expect_identical(auto, 26L)
+  expect_equal(on$by[["column summaries"]]$prepass, 20000 * auto * 128)
+  expect_gt(on$persistent, 2 * 20000 * 512)
+  expect_lt(on$persistent, 12 * 2 * 20000 * 512)
   # A chunk at or above the row count is the unchunked pass.
   expect_identical(kumo_terms(row_chunk_size = 1e6L)$stages, off$stages)
 })

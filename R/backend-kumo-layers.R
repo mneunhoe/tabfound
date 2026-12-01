@@ -51,7 +51,7 @@ kumo_rms_norm <- torch::nn_module(
   forward = function(x) {
     r <- torch::torch_rsqrt(x$pow(2)$mean(dim = -1L, keepdim = TRUE) + self$eps)
     out <- x * r
-    if (self$affine) out <- out * self$weight
+    if (self$affine) out$mul_(self$weight)
     out
   }
 )
@@ -108,7 +108,9 @@ kumo_log_scale <- torch::nn_module(
     logn <- torch::torch_tensor(as.numeric(n_keys), dtype = torch::torch_float(),
                                 device = query$device)$clamp(min = 1)$log()
     hs <- self$head_scale$to(dtype = query$dtype)$view(c(-1L, 1L))
-    query * logn$to(dtype = query$dtype) * hs
+    # In place: the query is the head norm's own output, which nothing
+    # else holds. Same products in the same order as `query * logn * hs`.
+    query$mul_(logn$to(dtype = query$dtype))$mul_(hs)
   },
 
   forward = function(query, n_keys) self$.scale(query, n_keys)
@@ -137,7 +139,10 @@ kumo_gated_log_scale <- torch::nn_module(
   },
 
   forward = function(query, n_keys) {
-    self$.scale(query, n_keys) * (1 + self$gate(query)$tanh())
+    # The gate reads the unscaled query, so it goes first: `.scale()`
+    # overwrites the query.
+    g <- self$gate(query)$tanh()$add_(1)
+    self$.scale(query, n_keys)$mul_(g)
   }
 )
 
@@ -216,8 +221,10 @@ kumo_sdpa <- torch::nn_module(
 kumo_head_norm <- torch::nn_module(
   "KumoHeadNorm",
   initialize = function(eps = 1e-6) self$eps <- eps,
+  # In place: its input is always a projection (or RoPE's output) made
+  # for this call.
   forward = function(x) {
-    x * torch::torch_rsqrt(x$pow(2)$mean(dim = -1L, keepdim = TRUE) + self$eps)
+    x$mul_(torch::torch_rsqrt(x$pow(2)$mean(dim = -1L, keepdim = TRUE) + self$eps))
   }
 )
 
@@ -269,8 +276,10 @@ kumo_attention <- torch::nn_module(
   # Transformed K and raw V of `kv`, per head: what a cache stores.
   project_kv = function(kv) {
     c_ <- self$channels
-    w <- self$qkv_lin$weight[(c_ + 1L):(3L * c_), ]
-    b <- self$qkv_lin$bias[(c_ + 1L):(3L * c_)]
+    # `$narrow()`, not `[`: R torch 0.17's `[` can read a collected index
+    # when R's collector runs inside it (seen under `gctorture2()`).
+    w <- self$qkv_lin$weight$narrow(1L, c_ + 1L, 2L * c_)
+    b <- self$qkv_lin$bias$narrow(1L, c_ + 1L, 2L * c_)
     kv_p <- torch::torch_chunk(torch::nnf_linear(kv, w, b), 2L, dim = -1L)
     list(key = self$key_transform(self$.heads(kv_p[[1]])),
          value = self$.heads(kv_p[[2]]))
@@ -278,8 +287,8 @@ kumo_attention <- torch::nn_module(
 
   forward = function(query, key_value, return_kv = FALSE) {
     c_ <- self$channels
-    q <- torch::nnf_linear(query, self$qkv_lin$weight[1:c_, ],
-                           self$qkv_lin$bias[1:c_])
+    q <- torch::nnf_linear(query, self$qkv_lin$weight$narrow(1L, 1L, c_),
+                           self$qkv_lin$bias$narrow(1L, 1L, c_))
     kv <- if (is.list(key_value)) key_value else self$project_kv(key_value)
     q <- self$query_transform(self$.heads(q))
     out <- self$sdpa(q, kv$key, kv$value)
@@ -318,8 +327,9 @@ kumo_block <- torch::nn_module(
     kv <- if (is.list(key_value)) key_value else self$key_value_norm(key_value)
     a <- self$attn(self$query_norm(query), kv, return_kv = return_kv)
     attn_out <- if (isTRUE(return_kv)) a$out else a
-    h <- attn_out + query
-    out <- h + self$mlp(h)
+    # Both sums in place, into the attention output this call made.
+    h <- attn_out$add_(query)
+    out <- h$add_(self$mlp(h))
     if (isTRUE(return_kv)) list(out = out, kv = a$kv) else out
   }
 )
@@ -440,8 +450,7 @@ kumo_cell_embedding <- torch::nn_module(
     w <- weight$transpose(-3L, -2L)$flatten(start_dim = -2L)$squeeze(-4L)$transpose(-2L, -1L)
     f <- fourier$transpose(-4L, -3L)$flatten(start_dim = -2L)  # [..., C, R, G*2F]
     out <- torch::torch_matmul(f, w)$transpose(-3L, -2L)       # [..., R, C, D]
-    out <- out + bias
-    out + self$nan_lin(mg$to(dtype = out$dtype))
+    out$add_(bias)$add_(self$nan_lin(mg$to(dtype = out$dtype)))
   }
 )
 

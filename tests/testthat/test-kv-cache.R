@@ -829,19 +829,22 @@ test_that("the gate builds a cache that lowers the peak, on any verdict", {
   opts <- list(n_estimators = 8L, predict_chunk_size = 1024L,
                row_chunk_size = NULL)
   # Tight with or without the cache: the plain rule refuses, the Kumo
-  # rule builds, since the cached estimate is the lower one.
+  # rule builds, since the cached estimate is the lower one. The memory on
+  # offer is set from the two estimates -- just above the uncached one,
+  # after the verdict's 2 GB reserve -- so the test follows a recalibration
+  # instead of encoding one.
+  est <- function(kv, available) estimate_peak_memory(
+    ctx$config, 8000, 4096, 10, backend = "kumo", task = "regression",
+    kv_cache = kv, n_estimators = 8L, predict_chunk_size = 1024L,
+    row_chunk_size = NULL, available = available)
+  avail <- 1.02 * est(FALSE, 1e15)$total_peak_bytes + 2e9
   local_mocked_bindings(.system_memory = function() {
-    list(total = 64e9, available = 20e9, source = "test")
+    list(total = 4 * avail, available = avail, source = "test")
   })
-  on <- estimate_peak_memory(ctx$config, 8000, 4096, 10, backend = "kumo",
-                             task = "regression", kv_cache = TRUE,
-                             n_estimators = 8L, predict_chunk_size = 1024L,
-                             row_chunk_size = NULL)
-  off <- estimate_peak_memory(ctx$config, 8000, 4096, 10, backend = "kumo",
-                              task = "regression", kv_cache = FALSE,
-                              n_estimators = 8L, predict_chunk_size = 1024L,
-                              row_chunk_size = NULL)
+  on <- est(TRUE, avail)
+  off <- est(FALSE, avail)
   expect_identical(on$verdict, "tight")
+  expect_identical(off$verdict, "tight")
   expect_lt(on$total_peak_bytes, off$total_peak_bytes)
   expect_false(.chunk_cache_fits(ctx, "regression", 8000, 4096, 10, opts))
   expect_true(.chunk_cache_fits(ctx, "regression", 8000, 4096, 10, opts,

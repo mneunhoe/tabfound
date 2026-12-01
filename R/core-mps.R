@@ -103,6 +103,24 @@ release_mps_cache <- function(device = "mps") {
   invisible(TRUE)
 }
 
+# Between the stages of one forward pass on "mps": collect, then empty the
+# cache. Each stage works in buffers of its own sizes (cells, a column
+# block's context pass, chunks of rows, the ICL stack's score tensors),
+# and the allocator keeps a stage's freed buffers while the next stage
+# allocates its own beside them, so the footprint is the sum of the
+# stages' pools unless they are handed back in between. A handful of
+# calls per forward; off with `tabfound.mps_release_within = "none"`, and
+# a no-op outside a `predict()` on "mps".
+# @keywords internal
+.mps_release_stage <- function() {
+  if (!isTRUE(.mps_state$active) ||
+      identical(getOption("tabfound.mps_release_within", "chunks"), "none")) {
+    return(invisible(FALSE))
+  }
+  gc(full = FALSE)
+  .mps_release_within("chunks")
+}
+
 # Mark a `predict()` on `device` as running, for `.mps_release_within()`,
 # and release the cache when the caller's frame exits.
 # @keywords internal
@@ -116,4 +134,45 @@ release_mps_cache <- function(device = "mps") {
     release_mps_cache(.(device))
   }), add = TRUE), envir = envir)
   invisible(on_mps)
+}
+
+
+# ---------------------------------------------------------------------------
+# A ceiling for the MPS allocator
+# ---------------------------------------------------------------------------
+
+# R frees a tensor only when its wrapper is collected, so a forward pass
+# leaves its temporaries allocated until R next collects. Within a call
+# nothing makes it collect until an allocation fails -- R torch then runs
+# the collector and retries -- and the MPS allocator lets allocations grow
+# to its high watermark first: 1.7 times Metal's recommended working set
+# by default, past the physical memory of the Mac. Kumo small at 65,536
+# context rows on a 48 GB M4 Max filled about 90 GB of swap that way,
+# with a working set of about 6 GiB. Under a lower ceiling the same run
+# completes at the same speed: the footprint settles at the ceiling, the
+# collector frees the garbage, and nothing swaps.
+#
+# So when tabfound loads it sets `PYTORCH_MPS_HIGH_WATERMARK_RATIO` (and
+# the low watermark below it) unless the environment already has one.
+# torch reads them when the MPS allocator starts, at the first tensor on
+# "mps", so this has no effect in a process that used MPS before loading
+# tabfound. `options(tabfound.mps_high_watermark = <ratio>)` set before
+# loading picks another ratio; `FALSE` leaves torch's defaults.
+.MPS_HIGH_WATERMARK <- 0.6
+
+# @keywords internal
+.mps_set_watermark <- function() {
+  if (!identical(Sys.info()[["sysname"]], "Darwin")) return(invisible(FALSE))
+  ratio <- getOption("tabfound.mps_high_watermark", .MPS_HIGH_WATERMARK)
+  if (isFALSE(ratio) || is.null(ratio)) return(invisible(FALSE))
+  ratio <- suppressWarnings(as.numeric(ratio))
+  if (length(ratio) != 1L || is.na(ratio) || ratio <= 0) return(invisible(FALSE))
+  if (nzchar(Sys.getenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO"))) return(invisible(FALSE))
+  Sys.setenv(PYTORCH_MPS_HIGH_WATERMARK_RATIO = format(ratio))
+  # The low watermark must not exceed the high one (torch refuses to start
+  # the allocator otherwise), and its default (1.4) does.
+  if (!nzchar(Sys.getenv("PYTORCH_MPS_LOW_WATERMARK_RATIO"))) {
+    Sys.setenv(PYTORCH_MPS_LOW_WATERMARK_RATIO = format(0.8 * ratio))
+  }
+  invisible(TRUE)
 }

@@ -467,9 +467,9 @@ test_that("every Kumo layer loop collects between layers", {
     net <- randomized(kumo_model(tiny_cfg(kv = kv)))
     # Two row-embedding layers and two ICL layers.
     expect_identical(count(net, i), 4L)
-    # The cache over the context (2 + 2 in `record`), then the ten query
-    # rows against it (2 + 2).
-    expect_identical(count(net, i, row_chunk_size = 10L), 8L)
+    # Row-chunked, one pass streams layer by layer (no cache first): the
+    # same two row-embedding and two ICL layers.
+    expect_identical(count(net, i, row_chunk_size = 10L), 4L)
   }
 })
 

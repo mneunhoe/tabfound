@@ -78,7 +78,8 @@ kumo_row_embedding <- torch::nn_module(
   #   size, `factor` a number of chunks; the smaller chunk wins.
   # @param cols Columns per pass through each column block. Columns are
   #   that block's batch axis, so slicing them changes nothing but the
-  #   float32 rounding a different batch size brings.
+  #   float32 rounding a different batch size brings. `NULL` picks a size
+  #   from the table's shape; see [.kumo_auto_cols()].
   # @return `[..., R, K * D]`.
   forward = function(x, y, categorical_mask, cache = NULL, record = FALSE,
                      rows = NULL, factor = NULL, cols = NULL) {
@@ -86,60 +87,94 @@ kumo_row_embedding <- torch::nn_module(
     K <- self$K
     nd <- x$dim()
 
-    cells <- self$cell_embedding(x, categorical_mask, train_size = Rt,
-                                 impute_mean = cache$impute_mean)
-    dump_if_enabled("kumo_cells", cells)
-    if (Rt > 0L) {
-      cells$narrow(nd - 1L, 1L, Rt)$add_(
-        self$target_embedding(y)$unsqueeze(-2L)$to(dtype = cells$dtype)
-      )
+    R <- x$size(nd - 1L)
+    C <- x$size(nd)
+    none <- function(parts) NULL
+    old_opt <- .kumo_sdpa_budget()
+    on.exit(options(old_opt), add = TRUE)
+
+    # One `[..., R, K + C, D]` buffer holds the token sequence for the whole
+    # stage, as the reference's no-grad path has it (`out=`): the cells are
+    # embedded into it a chunk of rows at a time, and every block below
+    # writes its result back over its own input. Each `torch_cat()` this
+    # replaces was another whole-table tensor waiting for R's collector.
+    mu <- cache$impute_mean %||% self$cell_embedding$impute_mean(x, Rt)
+    y_emb <- if (Rt > 0L) self$target_embedding(y)$unsqueeze(-2L)
+    seq <- NULL
+    .kumo_split_apply(function(xs, a, n) {
+      cells <- self$cell_embedding(xs, categorical_mask, impute_mean = mu)
+      if (a == 1L && n == R) dump_if_enabled("kumo_cells", cells)
+      if (is.null(seq)) {
+        seq <<- torch::torch_empty(c(x$shape[seq_len(nd - 1L)], K + C, cells$size(nd + 1L)),
+                                   dtype = cells$dtype, device = cells$device)
+        seq$narrow(nd, 1L, K)$copy_(self$readout_token$to(dtype = cells$dtype))
+      }
+      n_ctx <- min(a + n - 1L, Rt) - a + 1L
+      if (n_ctx > 0L) {
+        cells$narrow(nd - 1L, 1L, n_ctx)$add_(
+          y_emb$narrow(nd - 1L, a, n_ctx)$to(dtype = cells$dtype)
+        )
+      }
+      seq$narrow(nd - 1L, a, n)$narrow(nd, K + 1L, C)$copy_(cells)
+      NULL
+    }, x, nd - 1L, rows, factor, combine = none)
+    .mps_release_stage()
+
+    # Columns are the column blocks' batch axis. Unless the caller fixed a
+    # size, take as many per pass as keep one `[cols, rows, D]` tensor of
+    # the pass under a budget: the inducing step reads every context row
+    # of its columns at once, and is what a long or wide table runs out of
+    # memory on.
+    if (is.null(cols)) {
+      cols <- .kumo_auto_cols(C, max(Rt, .kumo_chunk_len(R, rows, factor), 1L, na.rm = TRUE),
+                              seq$size(nd + 1L))
     }
-    readout <- self$readout_token$to(dtype = cells$dtype)$expand(
-      c(cells$shape[seq_len(nd - 1L)], K, self$readout_token$size(2))
-    )
-    seq <- torch::torch_cat(list(readout, cells), dim = -2L)  # [..., R, K+C, D]
-    rm(cells, readout)
 
     L <- length(self$row_blocks)
     col_kv <- vector("list", L)
     for (i in seq_len(L)) {
       blk <- self$col_blocks[[i]]
-      tok <- seq$size(nd)
-      cs <- seq$narrow(nd, K + 1L, tok - K)$transpose(-2L, -3L)  # [..., C, R, D]
+      cs <- seq$narrow(nd, K + 1L, C)$transpose(-2L, -3L)  # [..., C, R, D], a view
       kv_i <- cache$col_kv[[i]]
       res <- .kumo_split_apply(function(sl, c0, n) {
+        if (is.null(kv_i) && is.null(rows) && is.null(factor) && !isTRUE(record)) {
+          # The reference's own call: inducing step and output step in
+          # one, from the context rows of this very tensor.
+          sl$copy_(blk(sl, sl$narrow(nd, 1L, Rt)))
+          return(list(kv = NULL))
+        }
         kv <- if (is.null(kv_i)) {
-          if (is.null(rows) && is.null(factor) && !isTRUE(record)) {
-            # The reference's own call: inducing step and output step in
-            # one, from the context rows of this very tensor.
-            return(list(out = blk(sl, sl$narrow(nd, 1L, Rt)), kv = NULL))
-          }
           ob <- blk$output_block
           ob$attn$project_kv(ob$key_value_norm(blk$induce(sl$narrow(nd, 1L, Rt))))
         } else {
           lapply(kv_i, function(t) t$narrow(nd - 1L, c0, n))
         }
-        list(out = .kumo_split_apply(function(q, ...) blk$output_block(q, kv),
-                                     sl, nd, rows, factor),
-             kv = kv)
+        # A row reads only the summary, so each chunk of rows can replace
+        # itself once the summary exists.
+        .kumo_split_apply(function(q, ...) {
+          q$copy_(blk$output_block(q, kv))
+          NULL
+        }, sl, nd, rows, factor, combine = none)
+        list(kv = if (isTRUE(record)) kv)
       }, cs, nd - 1L, cols, NULL, combine = function(parts) {
-        list(out = torch::torch_cat(lapply(parts, `[[`, "out"), dim = nd - 1L),
-             kv = if (is.null(parts[[1]]$kv)) NULL else
+        list(kv = if (is.null(parts[[1]]$kv)) NULL else
                lapply(c(key = "key", value = "value"), function(k) {
                  torch::torch_cat(lapply(parts, function(p) p$kv[[k]]), dim = nd - 1L)
                }))
       })
-      cs <- res$out
       col_kv[[i]] <- res$kv
       dump_if_enabled(sprintf("kumo_col%d", i - 1L), cs)
-      seq <- torch::torch_cat(
-        list(seq$narrow(nd, 1L, K), cs$transpose(-2L, -3L)), dim = -2L
-      )
       rb <- self$row_blocks[[i]]
-      last <- i == L
-      seq <- .kumo_split_apply(function(sq, ...) {
-        rb(if (last) sq$narrow(nd, 1L, K) else sq, sq)
-      }, seq, nd - 1L, rows, factor)
+      if (i < L) {
+        # A row attends only to itself: in place, a chunk of rows at a time.
+        .kumo_split_apply(function(sq, ...) {
+          sq$copy_(rb(sq, sq))
+          NULL
+        }, seq, nd - 1L, rows, factor, combine = none)
+      } else {
+        seq <- .kumo_split_apply(function(sq, ...) rb(sq$narrow(nd, 1L, K), sq),
+                                 seq, nd - 1L, rows, factor)
+      }
       dump_if_enabled(sprintf("kumo_row%d", i - 1L), seq)
       # A column block and a row block leave their intermediates for R's
       # collector; see [collect_between_layers()].
@@ -147,8 +182,7 @@ kumo_row_embedding <- torch::nn_module(
     }
     reps <- self$norm(seq)$flatten(start_dim = -2L)
     if (!isTRUE(record)) return(reps)
-    list(reps = reps, col_kv = col_kv,
-         impute_mean = self$cell_embedding$impute_mean(x, Rt))
+    list(reps = reps, col_kv = col_kv, impute_mean = mu)
   }
 )
 
@@ -164,11 +198,52 @@ kumo_row_embedding <- torch::nn_module(
   s <- .kumo_chunk_len(n, size, factor)
   if (is.na(s) || s >= n) return(f(x, 1L, n))
   starts <- seq(1L, n, by = s)
+  # A chunk's temporaries are R-side tensor wrappers, freed only when R
+  # collects -- so without a collection between chunks every chunk's
+  # garbage stays allocated until one is forced. On MPS nothing forces it
+  # until the allocator's high watermark, well above the machine's memory:
+  # Kumo small at 16,384 rows reached a 21 GB footprint under a 22 GiB
+  # cap (9 GB with this), and at 64k rows it filled swap.
+  collect <- getOption("tabfound.collect_chunks", TRUE)
   parts <- lapply(starts, function(a) {
     len <- min(s, n - a + 1L)
-    f(x$narrow(axis, a, len), a, len)
+    out <- f(x$narrow(axis, a, len), a, len)
+    if (isTRUE(collect) && a + len <= n) gc(full = FALSE)
+    out
   })
   if (is.null(combine)) torch::torch_cat(parts, dim = axis) else combine(parts)
+}
+
+# On MPS an attention call materialises its score tensor, and `sdpa()`
+# splits the queries to keep one under `tabfound.sdpa_max_elems`. Once the
+# row embedding works in place, those score tensors (the inducing step's
+# and the ICL stack's) are most of what is left of Kumo's footprint.
+# `tabfound.kumo_sdpa_elems` caps them for Kumo alone. Its default is the
+# general budget, 2^28 elements (1 GiB): a quarter of that (2^26) saved
+# 1.9-2.1 GB at 65,536 and 131,072 rows on Kumo small, but at 131,072 rows
+# it split each 2,048-row chunk into 32 query pieces per layer and took
+# 216 instead of 144 s. Returns the old options, for
+# `on.exit(options(old))`.
+# @keywords internal
+.kumo_sdpa_budget <- function() {
+  budget <- min(as.numeric(getOption("tabfound.sdpa_max_elems", 2^28)),
+                as.numeric(getOption("tabfound.kumo_sdpa_elems", 2^28)))
+  options(tabfound.sdpa_max_elems = budget)
+}
+
+# Columns per pass through a column block when the caller named none:
+# as many as keep `cols * rows * D` elements under
+# `getOption("tabfound.kumo_col_chunk_elems")` (default 2^26, a 256 MB
+# float32 tensor), or `NULL` -- one pass -- when every column fits. `rows`
+# is the longest row axis a pass sees: the context rows the inducing step
+# reads, or a chunk of rows in the output step. Small tables are left
+# alone, so their arithmetic does not change; `Inf` turns it off.
+# @keywords internal
+.kumo_auto_cols <- function(n_cols, rows, channels) {
+  budget <- as.numeric(getOption("tabfound.kumo_col_chunk_elems", 2^26))
+  if (!is.finite(budget) || is.na(budget)) return(NULL)
+  per <- max(1, floor(budget / (as.numeric(rows) * as.numeric(channels))))
+  if (per >= n_cols) NULL else as.integer(per)
 }
 
 .kumo_chunk_len <- function(n, size = NULL, factor = NULL) {
@@ -232,6 +307,8 @@ kumo_icl_block <- torch::nn_module(
     nd <- x$dim()
     R <- x$size(nd - 1L)
     ax <- nd - 1L
+    old_opt <- .kumo_sdpa_budget()
+    on.exit(options(old_opt), add = TRUE)
     if (Rt > 0L) {
       emb <- if (self$is_classifier) self$y_emb(y + 1L)
              else self$y_lin(y$unsqueeze(-1L))
@@ -369,16 +446,23 @@ kumo_model <- torch::nn_module(
     R <- x$size(nd - 1L)
     Rt <- p$y$size(p$y$dim())
     if (!is.na(.kumo_chunk_len(R, row_chunk_size)) && row_chunk_size < R) {
-      cache <- self$build_kv_cache(x$narrow(nd - 1L, 1L, Rt), p$y, p$mask,
-                                   row_chunk_size, save_peak_memory_factor,
-                                   col_chunk_size)
-      return(self$forward_cached(x$narrow(nd - 1L, Rt + 1L, R - Rt), cache,
-                                 row_chunk_size, save_peak_memory_factor,
-                                 col_chunk_size))
+      # Row-chunked, one pass: every step whose keys are fixed runs a chunk
+      # of rows at a time, and the ICL stack goes layer by layer, holding
+      # one layer's context keys and values. (This used to build a full
+      # cache first -- every layer's keys and values at once, 3.2 GB at
+      # 64k rows -- which only pays when the same context serves several
+      # chunks of queries; `kv_cache` and `chunk_cache` do that.)
+      reps <- self$row_embedding(x, p$y, p$mask, rows = row_chunk_size,
+                                 factor = save_peak_memory_factor,
+                                 cols = col_chunk_size)
+      .mps_release_stage()
+      return(self$icl_block(self$row_project(reps), p$y, rows = row_chunk_size,
+                            factor = save_peak_memory_factor))
     }
     reps <- self$row_embedding(x, p$y, p$mask, factor = save_peak_memory_factor,
                                cols = col_chunk_size)
     dump_if_enabled("kumo_reps", reps)
+    .mps_release_stage()
     out <- self$icl_block(self$row_project(reps), p$y,
                           factor = save_peak_memory_factor)
     dump_if_enabled("kumo_logits", out)
@@ -1542,9 +1626,15 @@ kumo_peak_terms <- function(n_context, n_query, n_features, opts, config) {
   n   <- if (cached) max(n_context, n_q) else n_context + n_q
   # Kumo has no checkpoint default for either knob: absent is off.
   rows <- .stage_row_chunk(opts, list(inference_row_chunk_size = Inf))
-  cc   <- min(tok, .stage_col_chunk(opts, config))
   chunked <- is.finite(rows) && rows < n
   rc <- if (chunked) rows else n
+  # Columns per column-block pass: the caller's `col_chunk_size`, or else
+  # what the forward picks for itself from the table's shape
+  # ([.kumo_auto_cols()]) -- the longest row axis a pass reads is the
+  # context (inducing step) or a chunk of rows (output step).
+  cc_given <- suppressWarnings(as.numeric(opts$col_chunk_size %||% NA))
+  cc <- if (isTRUE(is.finite(cc_given)) && cc_given >= 1) min(tok, cc_given)
+        else min(tok, .kumo_auto_cols(tok, max(n_context, rc), D) %||% tok)
 
   # Per member: the inducing summaries' keys and values per column block,
   # the context means, and the context rows' keys and values per ICL
@@ -1580,9 +1670,13 @@ kumo_peak_terms <- function(n_context, n_query, n_features, opts, config) {
   # call (`kv_cache = TRUE`, or `chunk_cache`) is built, used and dropped
   # a member at a time, so one is alive -- as with row chunking, where a
   # group of members shares one forward and so one cache of `G` members.
+  # A row-chunked pass without a cache streams the ICL stack layer by
+  # layer: alongside the column summaries it holds one layer's context
+  # keys and values (every head, in float), not all of them.
+  stream <- T_ * (L * tok * M * D * 2 + tok + 2 * n_context * E)
   persistent <- if (isTRUE(opts$kv_cache_kept)) n_est * cache
                 else if (isTRUE(opts$kv_cache)) cache
-                else if (chunked) G * cache else 0
+                else if (chunked) G * stream else 0
   # The ensemble envelope is the allocator's growth over successive
   # forward passes, and a group is one pass: eight members at four a
   # group are two passes, not eight. The live set is linear in `G` --

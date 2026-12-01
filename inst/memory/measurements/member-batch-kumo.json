@@ -1,8 +1,8 @@
 {
   "backend": "kumo",
-  "measured_on": "2026-11-06",
+  "measured_on": "2026-12-01",
   "machine_total_bytes": 51539607552,
-  "notes": "Member-batch sweep for issue #97: 8 members stacked G to a forward pass on the uncached path, synthetic p = 10, 1,024 query rows in one chunk, memory guard off, each point its own process, peak = maximum resident set size from /usr/bin/time -l over the whole process (load, fit, predict). predict_calls = 4 is a warm-up plus three timed predictions (2 for the 4,000-row group of 8: a warm-up and one), which is how a session that predicts repeatedly grows the allocator's arena; 1 is fit and one prediction, as the calibration worker does. killed_at_cap was stopped by the harness at 20 GB RSS; its lower_bound_bytes is the last sampled RSS. Measured with #99 (between-layer collection), #96 and #98 merged.",
+  "notes": "Member-batch sweep for issue #97: 8 members stacked G to a forward pass on the uncached path, synthetic p = 10, 1,024 query rows in one chunk, memory guard off, each point its own process, peak = maximum resident set size from /usr/bin/time -l over the whole process (load, fit, predict). predict_calls = 4 is a warm-up plus three timed predictions (2 for the 4,000-row group of 8: a warm-up and one), which is how a session that predicts repeatedly grows the allocator's arena; 1 is fit and one prediction, as the calibration worker does. killed_at_cap was stopped by the harness at 20 GB RSS; its lower_bound_bytes is the last sampled RSS. Measured with #99 (between-layer collection), #96 and #98 merged. Re-measured 2026-12-01 for the small weights after Kumo started working in one row-embedding buffer, chunking cells and columns, collecting per chunk and streaming the ICL stack; the two medium points are still the 2026-11-06 ones (no medium weights on the re-measuring machine). The cap watcher sampled ps RSS every 0.3 s.",
   "points": [
     {
       "model_id": "kumo-tabular-small-regressor",
@@ -15,7 +15,7 @@
       "member_batch_size": 1,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 5124030464,
+      "peak_bytes": 3040460800,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -30,7 +30,7 @@
       "member_batch_size": 2,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 4826693632,
+      "peak_bytes": 3432955904,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -45,7 +45,7 @@
       "member_batch_size": 4,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 7279869952,
+      "peak_bytes": 5612666880,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -60,7 +60,7 @@
       "member_batch_size": 8,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 8621359104,
+      "peak_bytes": 6951206912,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -75,7 +75,7 @@
       "member_batch_size": 1,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 5257199616,
+      "peak_bytes": 2355691520,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -90,7 +90,7 @@
       "member_batch_size": 2,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 6399557632,
+      "peak_bytes": 2810986496,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -105,7 +105,7 @@
       "member_batch_size": 4,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 10351378432,
+      "peak_bytes": 5429985280,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -120,7 +120,7 @@
       "member_batch_size": 8,
       "predict_calls": 2,
       "status": "ok",
-      "peak_bytes": 14825537536,
+      "peak_bytes": 7621230592,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -135,7 +135,7 @@
       "member_batch_size": 1,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 4806688768,
+      "peak_bytes": 2874671104,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -150,7 +150,7 @@
       "member_batch_size": 2,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 4565057536,
+      "peak_bytes": 2804252672,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -165,7 +165,7 @@
       "member_batch_size": 4,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 5565775872,
+      "peak_bytes": 4670865408,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -180,7 +180,7 @@
       "member_batch_size": 8,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 7724269568,
+      "peak_bytes": 6066520064,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -195,7 +195,7 @@
       "member_batch_size": 1,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 4639014912,
+      "peak_bytes": 2164310016,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -210,7 +210,7 @@
       "member_batch_size": 2,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 5982633984,
+      "peak_bytes": 2832416768,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -225,7 +225,7 @@
       "member_batch_size": 4,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 9332768768,
+      "peak_bytes": 4126998528,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -240,7 +240,7 @@
       "member_batch_size": 8,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 12713705472,
+      "peak_bytes": 7487766528,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -285,7 +285,7 @@
       "member_batch_size": 1,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 4580065280,
+      "peak_bytes": 2658877440,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -300,7 +300,7 @@
       "member_batch_size": 8,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 7768653824,
+      "peak_bytes": 6067830784,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -315,7 +315,7 @@
       "member_batch_size": 1,
       "predict_calls": 1,
       "status": "ok",
-      "peak_bytes": 7776288768,
+      "peak_bytes": 6452756480,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -331,7 +331,7 @@
       "predict_calls": 1,
       "status": "killed_at_cap",
       "peak_bytes": null,
-      "lower_bound_bytes": 23440000000,
+      "lower_bound_bytes": 26274054144,
       "method": "usr-bin-time-l-max-rss"
     },
     {
@@ -345,7 +345,7 @@
       "member_batch_size": 1,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 4154130432,
+      "peak_bytes": 2160115712,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -360,7 +360,7 @@
       "member_batch_size": 2,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 6575505408,
+      "peak_bytes": 3385704448,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -375,7 +375,7 @@
       "member_batch_size": 4,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 6984187904,
+      "peak_bytes": 4055564288,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -390,7 +390,7 @@
       "member_batch_size": 8,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 12447514624,
+      "peak_bytes": 7879049216,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -405,7 +405,7 @@
       "member_batch_size": 1,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 4583849984,
+      "peak_bytes": 2472673280,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -420,7 +420,7 @@
       "member_batch_size": 2,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 3774316544,
+      "peak_bytes": 2825502720,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -435,7 +435,7 @@
       "member_batch_size": 4,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 5572591616,
+      "peak_bytes": 4167598080,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     },
@@ -450,7 +450,7 @@
       "member_batch_size": 8,
       "predict_calls": 4,
       "status": "ok",
-      "peak_bytes": 7317471232,
+      "peak_bytes": 6127517696,
       "lower_bound_bytes": null,
       "method": "usr-bin-time-l-max-rss"
     }
