@@ -1,4 +1,5 @@
 .onLoad <- function(libname, pkgname) {
+  .mps_set_watermark()
   register_tabpfn_backend()
   register_tabpfn26_backend()
   register_tabpfn3_backend()

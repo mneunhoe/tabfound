@@ -1,5 +1,29 @@
 # tabfound (development version)
 
+* On Apple's GPU (`"mps"`), Kumo no longer fills swap at long contexts.
+  Kumo small at 65,536 context rows on a 48 GB Mac had pushed swap to about
+  90 GB, with a working set of about 6 GiB. R frees a tensor only when R
+  collects, and nothing made it collect until torch's MPS allocator reached
+  its high watermark, which is above the machine's memory. Four changes:
+  - When tabfound loads, it sets `PYTORCH_MPS_HIGH_WATERMARK_RATIO = 0.6`
+    (and the low watermark below it) unless the environment already has
+    one. torch then collects and retries where it would have swapped.
+    `options(tabfound.mps_high_watermark = )` set before loading picks
+    another ratio, and `FALSE` keeps torch's defaults.
+  - Kumo collects garbage after each chunk of rows. At 16,384 rows the peak
+    footprint falls from 21 to 9 GB at the same speed.
+  - A row-chunked forward pass without a cache now goes through the
+    in-context-learning stack one layer at a time. It no longer builds every
+    layer's context keys and values first (3.2 GB at 64k rows). 64k rows run
+    in 28 instead of 37 s.
+  - `sdpa()` makes keys and values contiguous once rather than for every
+    query piece. 64k rows with `col_chunk_size = 4` take 40 instead of
+    104 s.
+
+  With these, Kumo small (1 member, 20 columns, 512 query rows) runs 128k
+  context rows in 134 s at a 25.6 GB peak footprint with no swap growth.
+  Predictions are unchanged up to float32 rounding.
+
 * Kumo Tabular's predictors take `kv_cache_dtype = "int8"`. It stores the
   KV cache's in-context-learning keys and values, nearly all of the cache,
   as int8 with a float scale per row and head, the scheme TabPFN-4's local

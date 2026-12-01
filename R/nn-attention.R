@@ -76,6 +76,10 @@ sdpa <- function(query, key, value, attn_mask = NULL, dropout_p = 0,
                      scale, enable_gqa))
   }
   nd <- query$dim(); lq <- query$size(nd - 1L)
+  # `.sdpa_one()` makes its inputs contiguous on MPS. Keys and values are
+  # the same for every piece, so do it once here: per piece it copied the
+  # whole context's keys and values each time.
+  key <- key$contiguous(); value <- value$contiguous()
   md <- if (is.null(attn_mask)) 0L else attn_mask$dim()
   cut_mask <- md >= 2L && attn_mask$size(md - 1L) == lq
   outs <- lapply(seq(1L, lq, by = qc), function(a) {

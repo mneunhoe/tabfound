@@ -164,9 +164,18 @@ kumo_row_embedding <- torch::nn_module(
   s <- .kumo_chunk_len(n, size, factor)
   if (is.na(s) || s >= n) return(f(x, 1L, n))
   starts <- seq(1L, n, by = s)
+  # A chunk's temporaries are R-side tensor wrappers, freed only when R
+  # collects -- so without a collection between chunks every chunk's
+  # garbage stays allocated until one is forced. On MPS nothing forces it
+  # until the allocator's high watermark, well above the machine's memory:
+  # Kumo small at 16,384 rows reached a 21 GB footprint under a 22 GiB
+  # cap (9 GB with this), and at 64k rows it filled swap.
+  collect <- getOption("tabfound.collect_chunks", TRUE)
   parts <- lapply(starts, function(a) {
     len <- min(s, n - a + 1L)
-    f(x$narrow(axis, a, len), a, len)
+    out <- f(x$narrow(axis, a, len), a, len)
+    if (isTRUE(collect) && a + len <= n) gc(full = FALSE)
+    out
   })
   if (is.null(combine)) torch::torch_cat(parts, dim = axis) else combine(parts)
 }
@@ -369,12 +378,17 @@ kumo_model <- torch::nn_module(
     R <- x$size(nd - 1L)
     Rt <- p$y$size(p$y$dim())
     if (!is.na(.kumo_chunk_len(R, row_chunk_size)) && row_chunk_size < R) {
-      cache <- self$build_kv_cache(x$narrow(nd - 1L, 1L, Rt), p$y, p$mask,
-                                   row_chunk_size, save_peak_memory_factor,
-                                   col_chunk_size)
-      return(self$forward_cached(x$narrow(nd - 1L, Rt + 1L, R - Rt), cache,
-                                 row_chunk_size, save_peak_memory_factor,
-                                 col_chunk_size))
+      # Row-chunked, one pass: every step whose keys are fixed runs a chunk
+      # of rows at a time, and the ICL stack goes layer by layer, holding
+      # one layer's context keys and values. (This used to build a full
+      # cache first -- every layer's keys and values at once, 3.2 GB at
+      # 64k rows -- which only pays when the same context serves several
+      # chunks of queries; `kv_cache` and `chunk_cache` do that.)
+      reps <- self$row_embedding(x, p$y, p$mask, rows = row_chunk_size,
+                                 factor = save_peak_memory_factor,
+                                 cols = col_chunk_size)
+      return(self$icl_block(self$row_project(reps), p$y, rows = row_chunk_size,
+                            factor = save_peak_memory_factor))
     }
     reps <- self$row_embedding(x, p$y, p$mask, factor = save_peak_memory_factor,
                                cols = col_chunk_size)
