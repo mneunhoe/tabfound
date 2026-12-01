@@ -1,24 +1,24 @@
 {
   "backend": "kumo",
   "source": "measured",
-  "measured_on": "2026-11-06",
-  "notes": "Fitted by inst/memory/calibrate.R against 26 measured points on Darwin arm64 (rss-sampling), model kumo-tabular-small-classifier, re-measured 2026-11-06 after Kumo's layer loops started collecting between layers (#99). Constants are for the peak_terms() formulas as they stand; changing either invalidates the other. safety_factor is whatever it takes for no measured point to sit above its own estimate. The ensemble envelope is set by hand to the smallest log2 line that covers both member sweeps: at 3200 x 32 (measurements/ensemble-kumo.json) the collection has flattened the growth to 1.09x over 32 members (fitted 0.024, cap 1.31), but at 800 x 32 the allocator still adds a near-constant 1.6-3.0 GB to a 1.3 GB transient (3.3, 3.9, 4.7, 5.0, 5.1, 6.3 GB at 1-32 members), and covering its 32-member point takes 0.25 with a cap of 2.25.",
+  "measured_on": "2026-12-01",
+  "notes": "Fitted by inst/memory/calibrate.R against 26 measured points on Darwin arm64 (rss-sampling), model kumo-tabular-small-classifier. Constants are for the peak_terms() formulas as they stand; changing either invalidates the other. safety_factor is whatever it takes for no measured point to sit above its own estimate.",
   "devices": {
     "cpu": {
       "float32": {
-        "intercept_bytes": 1619591782.4,
-        "act_copies": 52.8417139135166,
+        "intercept_bytes": 781104025.6,
+        "act_copies": 47.6789962271944,
         "att_copies": 0,
-        "res_copies": 14.3482415139882,
-        "prepass_copies": 40.5741896822471,
+        "res_copies": 3.98992511892283,
+        "prepass_copies": 2,
         "icl_copies": 80,
-        "floor_bytes": 3358834688,
+        "floor_bytes": 1531969536,
         "prep_state_factor": 1,
-        "spmf_floor": 0.780410560400458,
+        "spmf_floor": 1.18724584116971,
         "ensemble_log2_factor": 0.25,
         "ensemble_cap": 2.25,
         "ensemble_source": "measured",
-        "safety_factor": 1.3805095341188,
+        "safety_factor": 1.29789546548783,
         "weights_fallback_bytes": 109871224
       }
     }

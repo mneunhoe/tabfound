@@ -217,14 +217,17 @@ kumo_row_embedding <- torch::nn_module(
 # On MPS an attention call materialises its score tensor, and `sdpa()`
 # splits the queries to keep one under `tabfound.sdpa_max_elems`. Once the
 # row embedding works in place, those score tensors (the inducing step's
-# and the ICL stack's) are most of what is left of Kumo's footprint, so
-# Kumo takes a quarter of the general budget: 2^26 elements, 256 MB.
-# `tabfound.kumo_sdpa_elems` sets it. Returns the old options, for
+# and the ICL stack's) are most of what is left of Kumo's footprint.
+# `tabfound.kumo_sdpa_elems` caps them for Kumo alone. Its default is the
+# general budget, 2^28 elements (1 GiB): a quarter of that (2^26) saved
+# 1.9-2.1 GB at 65,536 and 131,072 rows on Kumo small, but at 131,072 rows
+# it split each 2,048-row chunk into 32 query pieces per layer and took
+# 216 instead of 144 s. Returns the old options, for
 # `on.exit(options(old))`.
 # @keywords internal
 .kumo_sdpa_budget <- function() {
   budget <- min(as.numeric(getOption("tabfound.sdpa_max_elems", 2^28)),
-                as.numeric(getOption("tabfound.kumo_sdpa_elems", 2^26)))
+                as.numeric(getOption("tabfound.kumo_sdpa_elems", 2^28)))
   options(tabfound.sdpa_max_elems = budget)
 }
 
@@ -1623,9 +1626,15 @@ kumo_peak_terms <- function(n_context, n_query, n_features, opts, config) {
   n   <- if (cached) max(n_context, n_q) else n_context + n_q
   # Kumo has no checkpoint default for either knob: absent is off.
   rows <- .stage_row_chunk(opts, list(inference_row_chunk_size = Inf))
-  cc   <- min(tok, .stage_col_chunk(opts, config))
   chunked <- is.finite(rows) && rows < n
   rc <- if (chunked) rows else n
+  # Columns per column-block pass: the caller's `col_chunk_size`, or else
+  # what the forward picks for itself from the table's shape
+  # ([.kumo_auto_cols()]) -- the longest row axis a pass reads is the
+  # context (inducing step) or a chunk of rows (output step).
+  cc_given <- suppressWarnings(as.numeric(opts$col_chunk_size %||% NA))
+  cc <- if (isTRUE(is.finite(cc_given)) && cc_given >= 1) min(tok, cc_given)
+        else min(tok, .kumo_auto_cols(tok, max(n_context, rc), D) %||% tok)
 
   # Per member: the inducing summaries' keys and values per column block,
   # the context means, and the context rows' keys and values per ICL
@@ -1661,9 +1670,13 @@ kumo_peak_terms <- function(n_context, n_query, n_features, opts, config) {
   # call (`kv_cache = TRUE`, or `chunk_cache`) is built, used and dropped
   # a member at a time, so one is alive -- as with row chunking, where a
   # group of members shares one forward and so one cache of `G` members.
+  # A row-chunked pass without a cache streams the ICL stack layer by
+  # layer: alongside the column summaries it holds one layer's context
+  # keys and values (every head, in float), not all of them.
+  stream <- T_ * (L * tok * M * D * 2 + tok + 2 * n_context * E)
   persistent <- if (isTRUE(opts$kv_cache_kept)) n_est * cache
                 else if (isTRUE(opts$kv_cache)) cache
-                else if (chunked) G * cache else 0
+                else if (chunked) G * stream else 0
   # The ensemble envelope is the allocator's growth over successive
   # forward passes, and a group is one pass: eight members at four a
   # group are two passes, not eight. The live set is linear in `G` --

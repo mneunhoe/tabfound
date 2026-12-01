@@ -1,28 +1,52 @@
 # tabfound (development version)
 
-* On Apple's GPU (`"mps"`), Kumo no longer fills swap at long contexts.
-  Kumo small at 65,536 context rows on a 48 GB Mac had pushed swap to about
-  90 GB, with a working set of about 6 GiB. R frees a tensor only when R
-  collects, and nothing made it collect until torch's MPS allocator reached
-  its high watermark, which is above the machine's memory. Four changes:
+* Kumo Tabular uses much less memory, and on Apple's GPU (`"mps"`) it no
+  longer fills swap. Kumo small at 65,536 context rows on a 48 GB Mac had
+  pushed swap to about 90 GB with a working set of about 6 GiB, because R
+  frees a tensor only when R collects garbage, and nothing made it collect
+  before torch's MPS allocator reached its high watermark, which is above
+  the machine's memory.
   - When tabfound loads, it sets `PYTORCH_MPS_HIGH_WATERMARK_RATIO = 0.6`
     (and the low watermark below it) unless the environment already has
-    one. torch then collects and retries where it would have swapped.
+    one, so torch collects and retries where it would have swapped.
     `options(tabfound.mps_high_watermark = )` set before loading picks
     another ratio, and `FALSE` keeps torch's defaults.
-  - Kumo collects garbage after each chunk of rows. At 16,384 rows the peak
-    footprint falls from 21 to 9 GB at the same speed.
-  - A row-chunked forward pass without a cache now goes through the
-    in-context-learning stack one layer at a time. It no longer builds every
-    layer's context keys and values first (3.2 GB at 64k rows). 64k rows run
-    in 28 instead of 37 s.
-  - `sdpa()` makes keys and values contiguous once rather than for every
-    query piece. 64k rows with `col_chunk_size = 4` take 40 instead of
-    104 s.
+  - The row embedding works in one `[rows, tokens, channels]` buffer, as
+    `sdm` does: cells are embedded a chunk of rows at a time, and every
+    column and row block writes its result back in place.
+  - Column blocks take as many columns per pass as keep a pass under 2^26
+    elements when `col_chunk_size` is unset
+    (`tabfound.kumo_col_chunk_elems`).
+  - Kumo collects garbage after each chunk of rows and, on `"mps"`, empties
+    the cache between the cell, row-embedding and ICL stages.
+  - A row-chunked forward without a cache goes through the
+    in-context-learning stack one layer at a time instead of building
+    every layer's keys and values first (3.2 GB at 64k rows).
+  - `sdpa()` makes keys and values contiguous once per call rather than
+    for every query piece.
+  - Attention weights are sliced with `$narrow()` rather than `[`, whose
+    index R torch 0.17 can read after it has been collected.
 
-  With these, Kumo small (1 member, 20 columns, 512 query rows) runs 128k
-  context rows in 134 s at a 25.6 GB peak footprint with no swap growth.
-  Predictions are unchanged up to float32 rounding.
+  Kumo small, 1 member, 512 query rows, `"mps"`, default ceiling, nothing
+  else running ("before" grew to whatever ceiling was set: 13.5 GB under
+  0.3, 21 GB under 0.6):
+
+  | context x columns | before        | now              |
+  |-------------------|---------------|------------------|
+  | 16,384 x 20       | up to the cap | 3.3 s, 6.2 GB    |
+  | 65,536 x 20       | filled swap   | 28 s, 9.3 GB     |
+  | 131,072 x 20      | --            | 120 s, 14.8 GB   |
+  | 262,144 x 20      | --            | 507 s, 22.2 GB   |
+  | 16,384 x 250      | --            | 11 s, 23.3 GB    |
+  | 16,384 x 500      | --            | 26 s, 27.9 GB    |
+
+  Predictions are unchanged up to float32 rounding. On the CPU the Kumo
+  calibration grids peak 17 to 60 percent lower (6,400 x 90 row-chunked:
+  12.2 to 6.9 GB), and 8 members stacked 8 to a pass at 4,000 rows from
+  14.8 to 7.6 GB. `estimate_peak_memory()` follows: it applies the same
+  automatic column chunk, counts one ICL layer for a streamed pass, and its
+  Kumo constants are refitted on grids re-measured with this code (the two
+  medium-model member-batch points are still the earlier ones).
 
 * Kumo Tabular's predictors take `kv_cache_dtype = "int8"`. It stores the
   KV cache's in-context-learning keys and values, nearly all of the cache,
