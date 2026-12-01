@@ -11,6 +11,7 @@ kumo_classifier(
   predict_chunk_size = 1024L,
   kv_cache = FALSE,
   chunk_cache = TRUE,
+  kv_cache_dtype = "float",
   save_peak_memory_factor = NULL,
   row_chunk_size = 2048L,
   col_chunk_size = NULL,
@@ -58,6 +59,15 @@ leave the call comfortable room \emph{and} would not lower the call's
 estimated peak. A member whose cache cannot be built runs uncached. A single-chunk call never builds one.
 \code{TRUE} by default; \code{FALSE} re-encodes the context for every chunk, as
 before.}
+
+\item{kv_cache_dtype}{How a cache stores the context rows' keys and
+values in the in-context-learning layers, nearly all of its size:
+\code{"float"} (the default) as computed, or \code{"int8"}, quantized per row
+and head (see \code{\link[=kumo_kv_quantize]{kumo_kv_quantize()}}) at about 27 percent of the
+memory. Applies to every cache this predictor builds: \code{kv_cache},
+\code{chunk_cache} and \code{\link[=tabfound_cache]{tabfound_cache()}}'s, which holds one per member and
+so gains the most. Unlike chunking, this changes the answer by more
+than rounding.}
 
 \item{save_peak_memory_factor}{Split every step whose keys are fixed
 (each column block's output step, each row block, the query rows of

@@ -640,7 +640,9 @@ member_cache_list <- function(store) {
 #' @keywords internal
 .tensor_bytes <- function(x) {
   if (is.null(x)) return(0)
-  if (inherits(x, "torch_tensor")) return(prod(as.numeric(x$size())) * 4)
+  if (inherits(x, "torch_tensor")) {
+    return(prod(as.numeric(x$size())) * x$element_size())
+  }
   if (is.list(x)) return(sum(vapply(x, .tensor_bytes, numeric(1))))
   0
 }

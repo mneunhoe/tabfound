@@ -1,5 +1,19 @@
 # tabfound (development version)
 
+* Kumo Tabular's predictors take `kv_cache_dtype = "int8"`. It stores the
+  KV cache's in-context-learning keys and values, nearly all of the cache,
+  as int8 with a float scale per row and head, the scheme TabPFN-4's local
+  package uses. Prediction turns one layer at a time back into floats. The
+  cache shrinks to about 27 percent. With 8 members, 20 columns and 16,384
+  context rows on the small regressor, a cache kept by `tabfound_cache()`
+  goes from 6.5 to 1.8 GB in memory and on disk. Predictions move by 0.014
+  percent of sd(y) on average (at most 0.34 percent), and CRPS and RMSE are
+  unchanged to 4 digits. On the small classifier at 8,192 rows,
+  probabilities move by at most 0.0012, with no changed class and the same
+  log-loss. Prediction time is unchanged. It applies to every cache the
+  predictor builds (`kv_cache`, `chunk_cache`, `tabfound_cache()`), and
+  `estimate_peak_memory()` counts it. The default stays `"float"`.
+
 * On Apple's GPU (`device = "mps"`), `predict()` and `predict_members()` now
   return torch's cached GPU buffers to the system when they finish: a full
   `gc()`, then the MPS allocator's `emptyCache()`. torch keeps every freed

@@ -10,7 +10,8 @@ kumo_kv_cache(
   icl_kv,
   n_train,
   n_features,
-  categorical_mask
+  categorical_mask,
+  kv_dtype = "float"
 )
 }
 \arguments{
@@ -23,6 +24,9 @@ kumo_kv_cache(
 \item{categorical_mask}{The member's categorical flags: a logical
 vector, or a logical matrix with a row per leading batch entry when
 several members with different flags were encoded together.}
+
+\item{kv_dtype}{\code{"float"}, or \code{"int8"} once \code{\link[=kumo_kv_quantize]{kumo_kv_quantize()}} has
+run.}
 }
 \description{
 Context rows never attend to query rows anywhere in the network: the
@@ -45,5 +49,9 @@ the heads the query rows use (two on medium and large).
 Predicting against it differs from the one-shot forward only by the
 float32 rounding that a different batch shape brings (the reference's
 own two paths differ by up to 2.4e-6 on the parity fixtures).
+
+\code{icl_kv} is all but a sliver of the cache, and it grows with the
+context. \code{\link[=kumo_kv_quantize]{kumo_kv_quantize()}} stores it as int8, at about 27 percent
+of its float32 size.
 }
 \keyword{internal}

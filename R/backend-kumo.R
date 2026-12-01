@@ -250,8 +250,10 @@ kumo_icl_block <- torch::nn_module(
 
     if (!is.null(icl_kv)) {
       for (j in seq_len(L)) {
-        x <- .kumo_split_apply(against(self$layers[[j]], icl_kv[[j]]), x, ax,
-                               rows, factor)
+        # An int8 cache comes back to floats one layer at a time.
+        x <- .kumo_split_apply(against(self$layers[[j]],
+                                       .kumo_kv_dequantize(icl_kv[[j]], x$dtype)),
+                               x, ax, rows, factor)
         collect_between_layers(x)
       }
       return(self$head(self$norm(x)))
@@ -461,22 +463,70 @@ kumo_model <- torch::nn_module(
 #' float32 rounding that a different batch shape brings (the reference's
 #' own two paths differ by up to 2.4e-6 on the parity fixtures).
 #'
+#' `icl_kv` is all but a sliver of the cache, and it grows with the
+#' context. [kumo_kv_quantize()] stores it as int8, at about 27 percent
+#' of its float32 size.
+#'
 #' @param impute_mean,col_kv,icl_kv See above.
 #' @param n_train Context rows it was built from.
 #' @param n_features Columns it was built for.
 #' @param categorical_mask The member's categorical flags: a logical
 #'   vector, or a logical matrix with a row per leading batch entry when
 #'   several members with different flags were encoded together.
+#' @param kv_dtype `"float"`, or `"int8"` once [kumo_kv_quantize()] has
+#'   run.
 #' @keywords internal
 kumo_kv_cache <- function(impute_mean, col_kv, icl_kv, n_train, n_features,
-                          categorical_mask) {
+                          categorical_mask, kv_dtype = "float") {
   structure(
     list(impute_mean = impute_mean, col_kv = col_kv, icl_kv = icl_kv,
          n_train = as.integer(n_train), n_features = as.integer(n_features),
          categorical_mask = if (is.matrix(categorical_mask)) categorical_mask
-                            else as.logical(categorical_mask)),
+                            else as.logical(categorical_mask),
+         kv_dtype = kv_dtype),
     class = "kumo_kv_cache"
   )
+}
+
+#' Store a Kumo KV cache's ICL keys and values as int8
+#'
+#' Each context row's key (and value) vector of each head is scaled by its
+#' own largest absolute entry onto -127..127 and rounded: an int8 tensor
+#' and a float32 scale per row and head, so a 64-channel head costs 68
+#' bytes instead of 256. That is the scheme TabPFN-4's local package uses
+#' for its cache (symmetric, per-token absmax). Predictions dequantize
+#' one layer at a time, so the floats of only one layer are ever alive.
+#'
+#' Only `icl_kv` is quantized. The column blocks' summaries (`col_kv`) are
+#' a fixed `M` rows whatever the context, and are left as they are.
+#'
+#' @param cache A [kumo_kv_cache()].
+#' @return The same cache with `icl_kv[[j]]` holding int8 `key` and
+#'   `value` plus float `key_scale` and `value_scale`, and `kv_dtype`
+#'   `"int8"`. A cache already in int8 comes back unchanged.
+#' @keywords internal
+kumo_kv_quantize <- function(cache) {
+  if (identical(cache$kv_dtype, "int8")) return(cache)
+  q8 <- function(t) {
+    s <- t$abs()$amax(dim = -1L, keepdim = TRUE)$clamp(min = 1e-30) / 127
+    list(q = (t / s)$round_()$to(dtype = torch::torch_int8()), s = s)
+  }
+  cache$icl_kv <- lapply(cache$icl_kv, function(kv) {
+    k <- q8(kv$key); v <- q8(kv$value)
+    list(key = k$q, value = v$q, key_scale = k$s, value_scale = v$s)
+  })
+  cache$kv_dtype <- "int8"
+  cache
+}
+
+# One layer's cached keys and values as `dtype`, whatever they are stored
+# as: an int8 layer (`key_scale` present) times its scales, a float one
+# as it is.
+# @keywords internal
+.kumo_kv_dequantize <- function(kv, dtype) {
+  if (is.null(kv$key_scale)) return(kv)
+  list(key = kv$key$to(dtype = dtype)$mul_(kv$key_scale),
+       value = kv$value$to(dtype = dtype)$mul_(kv$value_scale))
 }
 
 #' @export
@@ -488,8 +538,8 @@ print.kumo_kv_cache <- function(x, ...) {
     "*" = "built from {.val {x$n_train}} context row{?s}, \\
            {.val {x$n_features}} column{?s}",
     "*" = "{length(x$col_kv)} column block{?s}, \\
-           {length(x$icl_kv)} ICL layer{?s}, \\
-           {round(n_bytes / 1e6, 1)} MB"
+           {length(x$icl_kv)} ICL layer{?s} \\
+           ({x$kv_dtype %||% 'float'}), {round(n_bytes / 1e6, 1)} MB"
   ))
   invisible(x)
 }
@@ -528,10 +578,14 @@ print.kumo_kv_cache <- function(x, ...) {
   fold <- function(out) .kumo_member_fold(out, book)
   build <- function() {
     mem <- kumo_recipe_member(rec, X_train, m)
-    torch::with_no_grad(net$build_kv_cache(
+    cache <- torch::with_no_grad(net$build_kv_cache(
       lead(mem$x), target(), mem$categorical_mask, chunks$row_chunk_size,
       chunks$save_peak_memory_factor, chunks$col_chunk_size
     ))
+    if (identical(chunks$kv_cache_dtype, "int8")) {
+      cache <- torch::with_no_grad(kumo_kv_quantize(cache))
+    }
+    cache
   }
   cache <- member_cache(cache_store, m, if (!soft) build else function() {
     tryCatch(build(), error = function(e) FALSE)
@@ -718,6 +772,14 @@ print.kumo_kv_cache <- function(x, ...) {
 #'   estimated peak. A member whose cache cannot be built runs uncached. A single-chunk call never builds one.
 #'   `TRUE` by default; `FALSE` re-encodes the context for every chunk, as
 #'   before.
+#' @param kv_cache_dtype How a cache stores the context rows' keys and
+#'   values in the in-context-learning layers, nearly all of its size:
+#'   `"float"` (the default) as computed, or `"int8"`, quantized per row
+#'   and head (see [kumo_kv_quantize()]) at about 27 percent of the
+#'   memory. Applies to every cache this predictor builds: `kv_cache`,
+#'   `chunk_cache` and [tabfound_cache()]'s, which holds one per member and
+#'   so gains the most. Unlike chunking, this changes the answer by more
+#'   than rounding.
 #' @param save_peak_memory_factor Split every step whose keys are fixed
 #'   (each column block's output step, each row block, the query rows of
 #'   the ICL stack) into this many chunks of rows.
@@ -768,7 +830,7 @@ print.kumo_kv_cache <- function(x, ...) {
 #' @keywords internal
 kumo_classifier <- function(ctx, n_estimators = 8L, seed = 42L,
                             predict_chunk_size = 1024L, kv_cache = FALSE,
-                            chunk_cache = TRUE,
+                            chunk_cache = TRUE, kv_cache_dtype = "float",
                             save_peak_memory_factor = NULL,
                             row_chunk_size = 2048L, col_chunk_size = NULL,
                             categorical_features = NULL,
@@ -780,7 +842,8 @@ kumo_classifier <- function(ctx, n_estimators = 8L, seed = 42L,
   member_weights <- .check_member_weights(member_weights, as.integer(n_estimators))
   max_classes <- as.integer(ctx$config$num_classes)
   chunks <- list(row_chunk_size = row_chunk_size, col_chunk_size = col_chunk_size,
-                 save_peak_memory_factor = save_peak_memory_factor)
+                 save_peak_memory_factor = save_peak_memory_factor,
+                 kv_cache_dtype = .check_kv_cache_dtype(kv_cache_dtype))
 
   fit_fn <- function(X, y) {
     if (length(y) != nrow(X)) cli::cli_abort("length(y) must equal nrow(X).")
@@ -920,6 +983,16 @@ kumo_classifier <- function(ctx, n_estimators = 8L, seed = 42L,
   c(list(n_estimators = n_estimators, predict_chunk_size = predict_chunk_size),
     Filter(Negate(is.null), chunks),
     if (!is.null(n_classes)) list(n_classes = n_classes))
+}
+
+# `kv_cache_dtype`: "float" or "int8".
+# @keywords internal
+.check_kv_cache_dtype <- function(kv_cache_dtype) {
+  if (!is.character(kv_cache_dtype) || length(kv_cache_dtype) != 1L ||
+      !kv_cache_dtype %in% c("float", "int8")) {
+    cli::cli_abort("{.arg kv_cache_dtype} must be {.val float} or {.val int8}.")
+  }
+  kv_cache_dtype
 }
 
 # `member_batch_size`: NULL, or one whole number of at least 1.
@@ -1113,7 +1186,7 @@ kumo_classifier <- function(ctx, n_estimators = 8L, seed = 42L,
 #' @keywords internal
 kumo_regressor <- function(ctx, n_estimators = 8L, seed = 42L,
                            predict_chunk_size = 1024L, kv_cache = FALSE,
-                           chunk_cache = TRUE,
+                           chunk_cache = TRUE, kv_cache_dtype = "float",
                            save_peak_memory_factor = NULL,
                            row_chunk_size = 2048L, col_chunk_size = NULL,
                            categorical_features = NULL,
@@ -1125,7 +1198,8 @@ kumo_regressor <- function(ctx, n_estimators = 8L, seed = 42L,
   member_weights <- .check_member_weights(member_weights, as.integer(n_estimators))
   n_q <- as.integer(ctx$config$num_quantiles)
   chunks <- list(row_chunk_size = row_chunk_size, col_chunk_size = col_chunk_size,
-                 save_peak_memory_factor = save_peak_memory_factor)
+                 save_peak_memory_factor = save_peak_memory_factor,
+                 kv_cache_dtype = .check_kv_cache_dtype(kv_cache_dtype))
   levels_ <- seq_len(n_q) / (n_q + 1)
 
   fit_fn <- function(X, y) {
@@ -1475,7 +1549,11 @@ kumo_peak_terms <- function(n_context, n_query, n_features, opts, config) {
   # Per member: the inducing summaries' keys and values per column block,
   # the context means, and the context rows' keys and values per ICL
   # layer, cut to the heads the query rows use.
-  cache <- L * tok * M * D * 2 + tok + Li * 2 * n_context * E * kvh / He
+  # In int8 (`opts$kv_cache_dtype`), the ICL part is a byte per entry plus
+  # a float scale per row and head: 1/4 + 1/head_dim of its float size.
+  icl <- Li * 2 * n_context * E * kvh / He
+  if (identical(opts$kv_cache_dtype, "int8")) icl <- icl * (1 / 4 + 1 / (E / He))
+  cache <- L * tok * M * D * 2 + tok + icl
 
   T_ <- .kumo_task_count(opts$n_classes, config$num_classes)
   cache <- T_ * cache
