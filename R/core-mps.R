@@ -103,6 +103,24 @@ release_mps_cache <- function(device = "mps") {
   invisible(TRUE)
 }
 
+# Between the stages of one forward pass on "mps": collect, then empty the
+# cache. Each stage works in buffers of its own sizes (cells, a column
+# block's context pass, chunks of rows, the ICL stack's score tensors),
+# and the allocator keeps a stage's freed buffers while the next stage
+# allocates its own beside them, so the footprint is the sum of the
+# stages' pools unless they are handed back in between. A handful of
+# calls per forward; off with `tabfound.mps_release_within = "none"`, and
+# a no-op outside a `predict()` on "mps".
+# @keywords internal
+.mps_release_stage <- function() {
+  if (!isTRUE(.mps_state$active) ||
+      identical(getOption("tabfound.mps_release_within", "chunks"), "none")) {
+    return(invisible(FALSE))
+  }
+  gc(full = FALSE)
+  .mps_release_within("chunks")
+}
+
 # Mark a `predict()` on `device` as running, for `.mps_release_within()`,
 # and release the cache when the caller's frame exits.
 # @keywords internal
