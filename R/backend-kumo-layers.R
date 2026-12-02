@@ -359,7 +359,33 @@ kumo_induced_block <- torch::nn_module(
   },
 
   # The inducing summary of the context rows, `[..., M, D]`.
+  # `context` is `[..., n, D]`, or a list of row pieces of it (the shards
+  # of a state too large for one tensor; see [.kumo_shard_sizes()]). Past
+  # `getOption("tabfound.kumo_induce_row_chunk")` rows the context is
+  # streamed through the block; see [.kumo_induce_streamed()].
   induce = function(context) {
+    chunk <- .kumo_induce_row_chunk()
+    nd <- (if (is.list(context)) context[[1]] else context)$dim()
+    n <- if (is.list(context)) {
+      sum(vapply(context, function(t) as.numeric(t$size(nd - 1L)), numeric(1)))
+    } else {
+      context$size(nd - 1L)
+    }
+    if (n > chunk) {
+      return(.kumo_induce_streamed(self$inducing_block, self$inducing_points,
+                                   context, chunk))
+    }
+    # Few enough rows for one call. Pieces are joined first, a copy no
+    # larger than one streamed chunk -- joined rows-first and transposed
+    # back, as the pieces themselves are laid out: a linear layer rounds
+    # differently on a contiguous tensor than on such a view, and this
+    # way sharding alone changes no bit.
+    if (is.list(context)) {
+      context <- if (length(context) == 1L) context[[1]] else {
+        torch::torch_cat(lapply(context, function(t) t$transpose(-2L, -3L)),
+                         dim = nd - 2L)$transpose(-2L, -3L)
+      }
+    }
     self$inducing_block(self$inducing_points, context)
   },
 
@@ -371,6 +397,88 @@ kumo_induced_block <- torch::nn_module(
     self$output_block(x, hidden, return_kv = return_kv)
   }
 )
+
+# Context rows the inducing step reads in one call; past it the rows are
+# streamed. `getOption("tabfound.kumo_induce_row_chunk")`, default
+# 16,384; `Inf` never streams.
+# @keywords internal
+.kumo_induce_row_chunk <- function() {
+  chunk <- suppressWarnings(as.numeric(getOption("tabfound.kumo_induce_row_chunk", 16384)))
+  if (length(chunk) != 1L || is.na(chunk) || chunk < 1) 16384 else chunk
+}
+
+# The inducing block, `blk(points, context)`, with the context streamed
+# through it `chunk` rows at a time. The `M` inducing points are the
+# only queries, so an online softmax (running max, running normaliser,
+# running weighted value sum, merged chunk by chunk as in
+# FlashAttention) gives the same attention as one pass over all rows --
+# without the key/value projections and the score tensor of every
+# context row being alive at once. Those grow with the row count however
+# the columns are chunked. Exact up to float32 rounding; the query
+# scaling still uses the full key count `n`.
+#
+# One chunk's score tensor, `[N, H, M, c]`, also stays under the
+# attention budget Kumo runs with (`tabfound.kumo_sdpa_elems`, which
+# [.kumo_sdpa_budget()] has put in `tabfound.sdpa_max_elems`): the chunk
+# is shortened when `chunk` rows of every column in the pass would pass it.
+#
+# @param blk A `kumo_block` with log-n query scaling (the inducing block).
+# @param points `[M, D]` inducing points.
+# @param context `[..., n, D]`, or a list of row pieces of it.
+# @return `[..., M, D]`, as `blk(points, context)`.
+# @keywords internal
+.kumo_induce_streamed <- function(blk, points, context, chunk) {
+  pieces <- if (is.list(context)) context else list(context)
+  nd <- pieces[[1]]$dim()
+  lead <- pieces[[1]]$shape[seq_len(nd - 2L)]
+  D <- pieces[[1]]$size(nd)
+  n <- sum(vapply(pieces, function(t) as.numeric(t$size(nd - 1L)), numeric(1)))
+  at <- blk$attn
+  hd <- at$head_dim
+  c_ <- at$channels
+  qp <- blk$query_norm(points)
+  q <- torch::nnf_linear(qp, at$qkv_lin$weight$narrow(1L, 1L, c_),
+                         at$qkv_lin$bias$narrow(1L, 1L, c_))
+  q <- at$query_transform(at$.heads(q))                     # [M, H, hd]
+  if (!is.null(at$sdpa$query_scaling)) q <- at$sdpa$query_scaling(q, n)
+  q <- q$transpose(1L, 2L)$unsqueeze(1L)$div_(sqrt(hd))     # [1, H, M, hd]
+
+  budget <- as.numeric(getOption("tabfound.sdpa_max_elems", 2^28))
+  per_row <- prod(as.numeric(lead)) * q$size(2L) * q$size(3L)
+  chunk <- as.integer(max(1, min(chunk, floor(budget / per_row), n)))
+  collect <- isTRUE(getOption("tabfound.collect_chunks", TRUE))
+
+  m_run <- NULL; l_run <- NULL; acc <- NULL
+  for (piece in pieces) for (i0 in seq(1L, piece$size(nd - 1L), by = chunk)) {
+    # Slice before flattening the leading axes: `context` is a transposed
+    # view, and flattening all of it would copy every row.
+    c_len <- min(chunk, piece$size(nd - 1L) - i0 + 1L)
+    ctx <- piece$narrow(nd - 1L, i0, c_len)$reshape(c(-1L, c_len, D))
+    kv <- at$project_kv(blk$key_value_norm(ctx))
+    v <- kv$value$transpose(2L, 3L)                         # [N, H, c, hd]
+    s <- torch::torch_matmul(q, kv$key$transpose(2L, 3L)$transpose(3L, 4L))  # [N, H, M, c]
+    m_c <- s$amax(dim = 4L, keepdim = TRUE)
+    if (is.null(m_run)) {
+      p <- s$sub_(m_c)$exp_()
+      m_run <- m_c; l_run <- p$sum(dim = 4L, keepdim = TRUE)
+      acc <- torch::torch_matmul(p, v)
+    } else {
+      m_new <- torch::torch_maximum(m_run, m_c)
+      a <- m_run$sub_(m_new)$exp_()
+      p <- s$sub_(m_new)$exp_()
+      l_run$mul_(a)$add_(p$sum(dim = 4L, keepdim = TRUE))
+      acc$mul_(a)$add_(torch::torch_matmul(p, v))
+      m_run <- m_new
+    }
+    rm(ctx, kv, v, s, p)
+    if (collect) gc(full = FALSE)
+  }
+  o <- acc$div_(l_run)$transpose(2L, 3L)$flatten(start_dim = -2L)  # [N, M, H*hd]
+  h <- at$out_lin(o)$add_(points)
+  out <- h$add_(blk$mlp(h))
+  out$reshape(c(lead, out$size(2L), D))
+}
+
 
 
 #' Per-cell Fourier embedding with a learned missingness projection

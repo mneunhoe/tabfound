@@ -1020,13 +1020,16 @@ DTYPE_BYTES <- 4
   # own, defaulting to the shared one where nothing has measured it.
   icl_copies <- co$icl_copies %||% co$act_copies
   icl_mult <- 1 + (icl_copies - 1) / spmf
+  # `whole` is a whole-table tensor's elements past the size where the
+  # garbage around it stops growing: one copy each, no constant (Kumo's
+  # row buffer; see [kumo_peak_terms()]).
   # `counted` is a live set whose copies are already in the element count
   # (the retrieval decoder's), so no fitted constant multiplies it.
   stage_bytes <- vapply(stages, function(s) {
     mult <- if (identical(s$copies %||% "", "icl")) icl_mult else act_mult
     DTYPE_BYTES * (mult * (s$act %||% 0) + att_mult * (s$att %||% 0) +
                    res_mult * (s$res %||% 0) + pre_mult * (s$prepass %||% 0) +
-                   (s$counted %||% 0))
+                   (s$whole %||% 0) + (s$counted %||% 0))
   }, numeric(1))
   names(stage_bytes) <- vapply(stages, function(s) s$name %||% "", character(1))
   n_est <- max(1, suppressWarnings(as.numeric(n_estimators)))

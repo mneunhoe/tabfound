@@ -1,7 +1,7 @@
 {
   "backend": "kumo",
   "model_id": "kumo-tabular-small-classifier",
-  "measured_on": "2026-12-01",
+  "measured_on": "2026-12-02",
   "platform": "Darwin arm64",
   "r_version": "4.6.2",
   "torch_version": "0.17.0",
@@ -27,7 +27,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 102400
+      "persistent_bytes": 102400,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 1600,
@@ -48,7 +49,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 204800
+      "persistent_bytes": 204800,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 3200,
@@ -69,7 +71,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 409600
+      "persistent_bytes": 409600,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 800,
@@ -90,7 +93,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 409600
+      "persistent_bytes": 409600,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 6400,
@@ -111,7 +115,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 819200
+      "persistent_bytes": 819200,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 1600,
@@ -132,7 +137,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 819200
+      "persistent_bytes": 819200,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 800,
@@ -153,7 +159,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 1152000
+      "persistent_bytes": 1152000,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 3200,
@@ -174,7 +181,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 1638400
+      "persistent_bytes": 1638400,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 1600,
@@ -195,7 +203,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 2304000
+      "persistent_bytes": 2304000,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 6400,
@@ -216,7 +225,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 3276800
+      "persistent_bytes": 3276800,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 3200,
@@ -237,7 +247,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 4608000
+      "persistent_bytes": 4608000,
+      "whole": [0, 0, 0, 0]
     },
     {
       "n_context": 6400,
@@ -258,7 +269,8 @@
       "row_chunk_size": null,
       "col_chunk_size": null,
       "weights_bytes": 109871224,
-      "persistent_bytes": 9216000
+      "persistent_bytes": 9216000,
+      "whole": [0, 0, 0, 0]
     }
   ]
 }

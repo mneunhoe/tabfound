@@ -31,11 +31,20 @@ Where Kumo differs from the shared formula is what row chunking keeps:
 and the query rows stream against it. The row tensor
 \verb{[n_context, C + K, D]} is not chunked -- only each block's work on
 it is -- so it is a whole-table \code{res} term, as is the in-context
-stack's \verb{[n_context, E]}. The inducing step still reads every
-context row for each column slice (the pre-pass), and the context's
+stack's \verb{[n_context, E]}. The inducing step still reads the context
+rows of each column slice (the pre-pass) -- all of them at once up to
+\code{tabfound.kumo_induce_row_chunk} rows (16,384), a chunk at a time
+past it -- and the context's
 cache -- per ICL layer the keys and values of every context row --
 lives until the query rows are through, so one member's cache is
 persistent even with \code{kv_cache = FALSE}.
+\item The row tensor is one buffer the blocks work in place on, and what
+\code{res_copies} charges beyond it is the garbage and allocator arenas
+chunked passes over it leave behind. Measured on CPU, those grow with
+the buffer only up to about 2 GB: from 65,536 to 98,304 rows at 100
+columns the peak rises by 1.6 GB and the buffer by 1.7 GB. So elements
+up to \code{KUMO_RES_ELEMS} are \code{res}, and the rest are \code{whole}, one copy
+each (\code{inst/memory/measurements/kumo-large.json}).
 \item \code{col_chunk_size} slices the column axis of every column block,
 chunked or not.
 \item With a cache, the context is encoded on its own and each chunk of

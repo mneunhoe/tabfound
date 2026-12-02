@@ -593,6 +593,23 @@ kumo_terms <- function(size = "small", n_context = 20000, n_query = 500,
   st
 }
 
+test_that("Kumo's row buffer counts once past the size its garbage saturates at", {
+  # Up to KUMO_RES_ELEMS the buffer is `res`; past it each element adds one
+  # copy, not `res_copies` (measurements/kumo-large.json).
+  small <- kumo_terms(n_context = 20000, row_chunk_size = 1024L)
+  expect_equal(small$by[["row interaction"]]$whole, 0)
+  big <- kumo_terms(n_context = 72000, n_features = 250, row_chunk_size = 1024L)
+  ri <- big$by[["row interaction"]]
+  expect_equal(ri$res, KUMO_RES_ELEMS)
+  expect_equal(ri$res + ri$whole, 72000 * 254 * 128)
+  co <- .memory_coefs("kumo")
+  peak_of <- function(n) {
+    st <- kumo_terms(n_context = n, n_features = 250, row_chunk_size = 1024L)$stages
+    .peak_from_terms(st, 0, 0, co)$transient
+  }
+  expect_equal(peak_of(80000) - peak_of(72000), 8000 * 254 * 128 * 4)
+})
+
 test_that("Kumo row chunking bounds the blocks and keeps the row tensor", {
   off <- kumo_terms()
   on  <- kumo_terms(row_chunk_size = 1024L)
@@ -602,17 +619,26 @@ test_that("Kumo row chunking bounds the blocks and keeps the row tensor", {
   expect_equal(off$by[["column summaries"]]$prepass, 0)
   expect_equal(off$persistent, 0)
   # Chunked: the blocks see a chunk of rows; the row tensor itself and the
-  # in-context stack's input are not chunked, the inducing step reads
-  # every context row -- for as many columns per pass as the forward picks
-  # itself ([.kumo_auto_cols()]: 26 of 100 here) -- and the ICL stack
-  # streams, holding one layer's context keys and values, not all twelve.
+  # in-context stack's input are not chunked, the inducing step streams
+  # the context 16,384 rows at a time -- for as many columns per pass as
+  # the forward picks itself ([.kumo_auto_cols()]: 32 of 100 here) -- and
+  # the ICL stack streams, holding one layer's context keys and values,
+  # not all twelve.
   expect_equal(on$by[["row interaction"]]$act, 1024 * 104 * 128)
   expect_equal(on$by[["row interaction"]]$res, 20000 * 104 * 128)
   expect_equal(on$by[["in-context learning"]]$act, 1024 * 512)
   expect_equal(on$by[["in-context learning"]]$res, 20000 * 512)
-  auto <- .kumo_auto_cols(100L, 20000, 128)
-  expect_identical(auto, 26L)
-  expect_equal(on$by[["column summaries"]]$prepass, 20000 * auto * 128)
+  auto <- .kumo_auto_cols(100L, 16384, 128)
+  expect_identical(auto, 32L)
+  expect_equal(on$by[["column summaries"]]$prepass, 16384 * auto * 128)
+  # Below the streaming threshold, or with streaming off, every context
+  # row is read at once.
+  expect_equal(kumo_terms(n_context = 8000, row_chunk_size = 1024L)$by[[
+    "column summaries"]]$prepass, 8000 * .kumo_auto_cols(100L, 8000, 128) * 128)
+  withr::with_options(list(tabfound.kumo_induce_row_chunk = Inf), {
+    expect_equal(kumo_terms(row_chunk_size = 1024L)$by[["column summaries"]]$prepass,
+                 20000 * 26 * 128)
+  })
   expect_gt(on$persistent, 2 * 20000 * 512)
   expect_lt(on$persistent, 12 * 2 * 20000 * 512)
   # A chunk at or above the row count is the unchunked pass.
@@ -624,7 +650,7 @@ test_that("Kumo's column chunk bounds the column blocks with or without rows", {
   expect_equal(off$by[["column embedding"]]$act, 20500 * 8 * 128)
   expect_equal(off$by[["row interaction"]]$act, 20500 * 104 * 128)
   on <- kumo_terms(row_chunk_size = 1024L, col_chunk_size = 8L)
-  expect_equal(on$by[["column summaries"]]$prepass, 20000 * 8 * 128)
+  expect_equal(on$by[["column summaries"]]$prepass, 16384 * 8 * 128)
 })
 
 test_that("Kumo's caches use the in-context width and the query heads", {

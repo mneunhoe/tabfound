@@ -6,9 +6,9 @@
     "n_query": 500,
     "n_features": 50
   },
-  "measured_on": "2026-12-01",
+  "measured_on": "2026-12-02",
   "machine_total_bytes": 51539607552,
-  "spmf_floor": 1.18724584116971,
+  "spmf_floor": 1.19204366010396,
   "points": [
     {
       "n_context": 4000,

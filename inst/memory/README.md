@@ -187,6 +187,19 @@ the shipped envelope (0.25 per doubling, capped at 2.25) is set by hand
 to the smallest line that covers both sweeps rather than fitted to
 either.
 
+**8. Kumo, large tables, 2026-12-02.** The grids stop where Kumo's row
+buffer is under a gigabyte, so they could not say how its cost scales, and
+`res_copies` (4.0) charged every byte of it four times: 67 GB for
+72,000 × 250. `measurements/kumo-large.json` holds 21 row-chunked CPU runs
+up to 131,072 × 20, 98,304 × 100, and 49,152 × 250 (the last at a row chunk
+of 1,024). Repeats agree to 0.02 GB. The peak climbs steeply up to a buffer
+of about 2 GB and by about one copy past it, so elements past
+`KUMO_RES_ELEMS` (2^29) are charged once. A cap in row chunks
+fitted slightly better overall (squared log error 0.97 against 1.06) but
+was further off at 49,152 × 250 (1.4 against 1.2 times measured); one in
+rows was worse. Estimates on the 21 points are 1.00–1.56 times measured;
+72,000 × 250 is now 41 GB, an extrapolation: no CPU run that size was made.
+
 ### Where the estimator and the field reports still disagree
 
 The hand-off records TabICL completing a 6,426 × 90 fold in 66 s at its

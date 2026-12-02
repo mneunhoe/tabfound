@@ -51,9 +51,10 @@ estimate_for <- function(point, blob, co) {
   res <- point$res %||% rep(0, ns)
   pre <- point$prepass %||% rep(0, ns)
   icl <- point$copies_icl %||% rep(FALSE, ns)
+  who <- point$whole %||% rep(0, ns)
   stages <- lapply(seq_len(ns), function(k) {
     list(name = "", act = point$act[[k]], att = point$att[[k]],
-         res = res[[k]], prepass = pre[[k]],
+         res = res[[k]], prepass = pre[[k]], whole = who[[k]],
          copies = if (isTRUE(icl[[k]])) "icl" else "")
   })
   tabfound:::.peak_from_terms(stages, blob$weights_bytes,
@@ -67,9 +68,10 @@ decompose_for <- function(point, blob, co) {
   res <- point$res %||% rep(0, ns)
   pre <- point$prepass %||% rep(0, ns)
   icl <- point$copies_icl %||% rep(FALSE, ns)
+  who <- point$whole %||% rep(0, ns)
   stages <- lapply(seq_len(ns), function(k) {
     list(name = "", act = point$act[[k]], att = point$att[[k]],
-         res = res[[k]], prepass = pre[[k]],
+         res = res[[k]], prepass = pre[[k]], whole = who[[k]],
          copies = if (isTRUE(icl[[k]])) "icl" else "")
   })
   got <- tabfound:::.peak_from_terms(stages, blob$weights_bytes,
@@ -86,6 +88,7 @@ read_blob <- function(path) {
     p$act <- unlist(p$act); p$att <- unlist(p$att)
     if (!is.null(p$res)) p$res <- unlist(p$res)
     if (!is.null(p$prepass)) p$prepass <- unlist(p$prepass)
+    if (!is.null(p$whole)) p$whole <- unlist(p$whole)
     if (!is.null(p$copies_icl)) p$copies_icl <- unlist(p$copies_icl)
     p
   })
