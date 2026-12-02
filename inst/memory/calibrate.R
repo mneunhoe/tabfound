@@ -292,6 +292,8 @@ fit_coefs <- function(rows, baseline = 0) {
                 ncol = n_stage, byrow = TRUE)
   pre <- matrix(unlist(lapply(rows, function(r) r$prepass %||% rep(0, n_stage))),
                 ncol = n_stage, byrow = TRUE)
+  who <- matrix(unlist(lapply(rows, function(r) r$whole %||% rep(0, n_stage))),
+                ncol = n_stage, byrow = TRUE)
   # Which stage is the in-context one, so its own copy count can be
   # fitted. Identifiable only when some point has it dominating, which in
   # practice means a chunked grid: without one the column stage is always
@@ -309,7 +311,7 @@ fit_coefs <- function(rows, baseline = 0) {
     vapply(seq_along(rows), function(i) {
       stages <- lapply(seq_len(n_stage), function(k) {
         list(name = "", act = act[i, k], att = att[i, k], res = res[i, k],
-             prepass = pre[i, k],
+             prepass = pre[i, k], whole = who[i, k],
              copies = if (isTRUE(icl_at[k])) "icl" else "")
       })
       tabfound:::.peak_from_terms(stages, 0, fixed[i], co, spmf = 1,
@@ -409,6 +411,7 @@ fit_coefs <- function(rows, baseline = 0) {
         st <- lapply(seq_len(ns), function(k) {
           list(act = p$act[k], att = p$att[k], res = p$res[k],
                prepass = (p$prepass %||% rep(0, ns))[k],
+               whole = (p$whole %||% rep(0, ns))[k],
                copies = if (isTRUE((p$copies_icl %||% rep(FALSE, ns))[k]))
                  "icl" else "")
         })
@@ -540,6 +543,7 @@ calibrate_backend <- function(backend, grid = "small", opts = list(),
     got$att <- vapply(tm$stages, function(s) s$att %||% 0, numeric(1))
     got$res <- vapply(tm$stages, function(s) s$res %||% 0, numeric(1))
     got$prepass <- vapply(tm$stages, function(s) s$prepass %||% 0, numeric(1))
+    got$whole <- vapply(tm$stages, function(s) s$whole %||% 0, numeric(1))
     got$copies_icl <- vapply(tm$stages,
                              function(s) identical(s$copies %||% "", "icl"),
                              logical(1))
@@ -965,6 +969,7 @@ report <- function(cal, co, holdout = NULL) {
         list(name = "", act = r$act[k], att = r$att[k],
              res = (r$res %||% rep(0, ns))[k],
              prepass = (r$prepass %||% rep(0, ns))[k],
+             whole = (r$whole %||% rep(0, ns))[k],
              copies = if (isTRUE((r$copies_icl %||% rep(FALSE, ns))[k]))
                "icl" else "")
       })
@@ -1031,6 +1036,7 @@ read_measurements <- function(backend) {
     r$att <- vapply(tm$stages, function(s) s$att %||% 0, numeric(1))
     r$res <- vapply(tm$stages, function(s) s$res %||% 0, numeric(1))
     r$prepass <- vapply(tm$stages, function(s) s$prepass %||% 0, numeric(1))
+    r$whole <- vapply(tm$stages, function(s) s$whole %||% 0, numeric(1))
     r$copies_icl <- vapply(tm$stages,
                            function(s) identical(s$copies %||% "", "icl"),
                            logical(1))
@@ -1067,6 +1073,7 @@ read_measurements <- function(backend) {
       r$att <- vapply(tm$stages, function(s) s$att %||% 0, numeric(1))
       r$res <- vapply(tm$stages, function(s) s$res %||% 0, numeric(1))
       r$prepass <- vapply(tm$stages, function(s) s$prepass %||% 0, numeric(1))
+      r$whole <- vapply(tm$stages, function(s) s$whole %||% 0, numeric(1))
       r$copies_icl <- vapply(tm$stages,
                              function(s) identical(s$copies %||% "", "icl"),
                              logical(1))
@@ -1077,6 +1084,33 @@ read_measurements <- function(backend) {
     })
     message(sprintf("  plus %d point%s measured with chunking on",
                     length(extra), if (length(extra) == 1L) "" else "s"))
+    rows <- c(rows, extra)
+  }
+
+  # `<backend>-large.json`: row-chunked points well past the grids' top
+  # size, measured by hand with `/usr/bin/time -l` (a size each, one
+  # process each). The grids stop where the whole-table tensor is under a
+  # gigabyte, so they cannot tell how it scales; these can.
+  large_path <- file.path(HERE, "measurements", paste0(backend, "-large.json"))
+  if (file.exists(large_path)) {
+    lb <- fromJSON(large_path, simplifyVector = FALSE)
+    extra <- lapply(lb$points, function(r) {
+      r <- lapply(r, function(v) if (is.list(v)) unlist(v) else v)
+      tm <- terms_for(backend, r, point_opts(backend, r), config)
+      for (nm in c("act", "att", "res", "prepass", "whole")) {
+        r[[nm]] <- vapply(tm$stages, function(s) s[[nm]] %||% 0, numeric(1))
+      }
+      r$copies_icl <- vapply(tm$stages,
+                             function(s) identical(s$copies %||% "", "icl"),
+                             logical(1))
+      r$weights_bytes <- lb$weights_bytes
+      r$persistent_bytes <- r$n_context * r$n_features * 8 * 2 +
+        4 * (tm$persistent %||% 0)
+      r$large <- TRUE
+      r
+    })
+    message(sprintf("  plus %d large point%s", length(extra),
+                    if (length(extra) == 1L) "" else "s"))
     rows <- c(rows, extra)
   }
 
@@ -1099,6 +1133,7 @@ read_measurements <- function(backend) {
       r$att <- vapply(tm$stages, function(s) s$att %||% 0, numeric(1))
       r$res <- vapply(tm$stages, function(s) s$res %||% 0, numeric(1))
       r$prepass <- vapply(tm$stages, function(s) s$prepass %||% 0, numeric(1))
+      r$whole <- vapply(tm$stages, function(s) s$whole %||% 0, numeric(1))
       r$copies_icl <- vapply(tm$stages,
                              function(s) identical(s$copies %||% "", "icl"),
                              logical(1))
@@ -1371,7 +1406,8 @@ main <- function() {
       next
     }
     baseline <- stats::median(
-      vapply(ok, function(r) r$loaded_bytes %||% 0, numeric(1)), na.rm = TRUE
+      vapply(ok, function(r) as.numeric(r$loaded_bytes %||% NA), numeric(1)),
+      na.rm = TRUE
     )
     if (!isTRUE(is.finite(baseline))) baseline <- 0
     # Written before anything is reported: the measurements cost hours and
@@ -1389,6 +1425,7 @@ main <- function() {
     # back appended 42 chunked points to the unchunked file the first
     # time this ran -- a refit silently tripling its own input.
     own <- Filter(function(r) {
+      if (isTRUE(r$large)) return(FALSE)
       v <- chunk_field(r$row_chunk_size)
       if (chunked) !all(is.na(v)) else all(is.na(v))
     }, cal$rows)

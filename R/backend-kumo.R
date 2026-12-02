@@ -1622,6 +1622,11 @@ kumo_describe <- function(config, task) {
 # Memory scaling
 # ---------------------------------------------------------------------------
 
+# Elements of a row-chunked pass's whole-table tensor (2.1 GB of float32)
+# past which the estimate adds one copy instead of `res_copies`. Fitted:
+# see the buffer's entry in [kumo_peak_terms()].
+KUMO_RES_ELEMS <- 2^29
+
 #' Kumo Tabular's peak-memory shapes
 #'
 #' The same three stages as TabICL -- a column stage kept linear in rows
@@ -1646,6 +1651,13 @@ kumo_describe <- function(config, task) {
 #'   cache -- per ICL layer the keys and values of every context row --
 #'   lives until the query rows are through, so one member's cache is
 #'   persistent even with `kv_cache = FALSE`.
+#' * The row tensor is one buffer the blocks work in place on, and what
+#'   `res_copies` charges beyond it is the garbage and allocator arenas
+#'   chunked passes over it leave behind. Measured on CPU, those grow with
+#'   the buffer only up to about 2 GB: from 65,536 to 98,304 rows at 100
+#'   columns the peak rises by 1.6 GB and the buffer by 1.7 GB. So elements
+#'   up to `KUMO_RES_ELEMS` are `res`, and the rest are `whole`, one copy
+#'   each (`inst/memory/measurements/kumo-large.json`).
 #' * `col_chunk_size` slices the column axis of every column block,
 #'   chunked or not.
 #' * With a cache, the context is encoded on its own and each chunk of
@@ -1725,15 +1737,21 @@ kumo_peak_terms <- function(n_context, n_query, n_features, opts, config) {
   G <- if (cached || !isTRUE(is.finite(G))) 1 else max(1, min(G, n_est))
   B <- T_ * G
 
+  # Whole-table tensors of a row-chunked pass: charged `res_copies` up to
+  # `KUMO_RES_ELEMS` elements and once past it.
+  buf <- if (chunked) B * n_context * hc * D else 0
+  icl_in <- if (chunked) B * n_context * E else 0
+  lo <- function(elems) min(elems, KUMO_RES_ELEMS)
   stages <- list(
     list(name = "column summaries", act = 0, res = 0, att = 0,
          prepass = if (chunked) B * ind * cc * D else 0),
     list(name = "column embedding", act = B * rc * cc * D,
-         res = if (chunked) B * n_context * hc * D else 0, att = 0),
+         res = lo(buf), whole = buf - lo(buf), att = 0),
     list(name = "row interaction", act = B * rc * hc * D,
-         res = if (chunked) B * n_context * hc * D else 0, att = 0),
+         res = lo(buf), whole = buf - lo(buf), att = 0),
     list(name = "in-context learning", act = B * rc * E,
-         res = if (chunked) B * n_context * E else 0, att = 0, copies = "icl")
+         res = lo(icl_in), whole = icl_in - lo(icl_in), att = 0,
+         copies = "icl")
   )
   # A cache kept on the model holds every member; one built for a single
   # call (`kv_cache = TRUE`, or `chunk_cache`) is built, used and dropped

@@ -47,6 +47,20 @@
   automatic column chunk, counts one ICL layer for a streamed pass, and its
   Kumo constants are refitted on grids re-measured with this code (the two
   medium-model member-batch points are still the earlier ones).
+  Large Kumo tables are no longer overestimated: the row buffer counts once
+  past 2 GB rather than about four times over, fitted to 21 CPU runs of up
+  to 131,072 rows. 98,304 x 100 goes from 2.0 to 1.4 times measured, and
+  72,000 x 250 from 67 to 41 GB (not measured on a CPU). 131,072 x 20 is
+  a little further over (1.4 to 1.6 times).
+
+* Kumo Tabular no longer aborts on `"mps"` when a table's row buffer passes
+  2^31 - 1 elements (72,000 x 250 on Kumo small: "NDArray dimension length >
+  INT_MAX"). Past `tabfound.kumo_shard_max_elems` elements (2^30 - 1) the
+  buffer is held as row shards. The inducing step streams its context past
+  `tabfound.kumo_induce_row_chunk` rows (16,384), which moves predictions
+  there by at most about 2e-6; below it they are bit-identical. On a 48 GB
+  Mac, 72,000 x 250 takes 67 s and 30.8 GB, and 524,288 x 20 takes 41
+  minutes and 29.1 GB.
 
 * Kumo Tabular's predictors take `kv_cache_dtype = "int8"`. It stores the
   KV cache's in-context-learning keys and values, nearly all of the cache,

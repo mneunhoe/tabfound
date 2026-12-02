@@ -593,6 +593,23 @@ kumo_terms <- function(size = "small", n_context = 20000, n_query = 500,
   st
 }
 
+test_that("Kumo's row buffer counts once past the size its garbage saturates at", {
+  # Up to KUMO_RES_ELEMS the buffer is `res`; past it each element adds one
+  # copy, not `res_copies` (measurements/kumo-large.json).
+  small <- kumo_terms(n_context = 20000, row_chunk_size = 1024L)
+  expect_equal(small$by[["row interaction"]]$whole, 0)
+  big <- kumo_terms(n_context = 72000, n_features = 250, row_chunk_size = 1024L)
+  ri <- big$by[["row interaction"]]
+  expect_equal(ri$res, KUMO_RES_ELEMS)
+  expect_equal(ri$res + ri$whole, 72000 * 254 * 128)
+  co <- .memory_coefs("kumo")
+  peak_of <- function(n) {
+    st <- kumo_terms(n_context = n, n_features = 250, row_chunk_size = 1024L)$stages
+    .peak_from_terms(st, 0, 0, co)$transient
+  }
+  expect_equal(peak_of(80000) - peak_of(72000), 8000 * 254 * 128 * 4)
+})
+
 test_that("Kumo row chunking bounds the blocks and keeps the row tensor", {
   off <- kumo_terms()
   on  <- kumo_terms(row_chunk_size = 1024L)
